@@ -540,7 +540,7 @@ fn tiles() -> Div {
     let row = || div().flex().flex_row().gap(8.0_f32);
     let dark = move || crate::theme::is_dark();
     let display = signal(crate::wm::DisplayState {
-        mode: "extend".into(),
+        mode: "desk".into(),
         hdr: true,
         external_name: None,
         hdr_supported: false,
