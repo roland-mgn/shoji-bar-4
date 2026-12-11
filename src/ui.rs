@@ -1,6 +1,6 @@
 //! Small pieces the bar, the dock and the panels share.
 
-use crate::theme::{TextStyle, colors, elevation};
+use crate::theme::{TextStyle, colors, glass_shadows, pill_bg};
 use anti_webui::prelude::*;
 use anti_webui_md3e::ColorScheme;
 use anti_webui_md3e::components::{Ink, MaterialShape, ShapeStyle, sized_icon, styled_shape};
@@ -106,8 +106,8 @@ pub fn island() -> Div {
         .flex_none()
         .h(ISLAND)
         .rounded(ISLAND / 2.0)
-        .shadows(elevation(1))
-        .dyn_style(|s| s.bg(colors().surface_container))
+        .shadows(glass_shadows(0.18))
+        .dyn_style(|s| s.bg(pill_bg(0.34)))
 }
 
 /// Gives `node` Material's state layer and ripples, in its own shape, in `color`.

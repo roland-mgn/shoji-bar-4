@@ -8,7 +8,7 @@
 use crate::appinfo::{app_by_id, app_for, app_icon, bare, icon_file};
 use crate::panels::{Panel, is_open, toggle};
 use crate::settings::settings;
-use crate::theme::{TextStyle, colors, elevation};
+use crate::theme::{TextStyle, colors, elevation, glass_shadows, pill_bg};
 use crate::ui::*;
 use anti_webui::core::geometry::RectI;
 use anti_webui::prelude::*;
@@ -222,11 +222,8 @@ pub fn view(output: Output, region: Signal<InputRegion>) -> Div {
                 .px(PAD)
                 .py(PAD)
                 .rounded(BODY / 2.0)
-                .shadows(elevation(3))
-                .dyn_style(move |s| {
-                    s.bg(colors().surface_container)
-                        .translate_y(down.get() * DROP)
-                })
+                .shadows(glass_shadows(0.20))
+                .dyn_style(move |s| s.bg(pill_bg(0.34)).translate_y(down.get() * DROP))
                 .on_resized(move |w, h| body_size.set((w, h)))
                 .child(launcher_button(launcher_output))
                 .child(

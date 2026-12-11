@@ -4,7 +4,7 @@
 //! everything as it is.
 
 use crate::panels::Panel;
-use crate::theme::{TextStyle, colors, elevation};
+use crate::theme::{TextStyle, colors, frosted_border, frosted_panel_bg, frosted_panel_shadows};
 use crate::ui::*;
 use anti_webui::prelude::*;
 use anti_webui::shell::prelude::*;
@@ -90,10 +90,12 @@ pub fn panel() -> Div {
         .flex_col()
         .items_center()
         .gap(16.0_f32)
-        .shadows(elevation(3))
+        .border(1.0_f32)
+        .shadows(frosted_panel_shadows())
         .dyn_style(|s| {
-            let c = colors();
-            s.bg(c.surface_container_high).text_color(c.on_surface)
+            s.bg(frosted_panel_bg())
+                .border_color(frosted_border())
+                .text_color(colors().on_surface)
         })
         // Clicks on it are not clicks outside it.
         .on_click(|e| e.stop_propagation())

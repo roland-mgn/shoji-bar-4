@@ -3,7 +3,10 @@
 //! it back on the clipboard, Delete forgets it (Shift+Delete while searching), Escape closes.
 
 use crate::panels::close;
-use crate::theme::{TextStyle, colors, elevation};
+use crate::theme::{
+    TextStyle, colors, frosted_border, frosted_card_bg, frosted_nested_bg, frosted_panel_bg,
+    frosted_panel_shadows, frosted_subcard_bg,
+};
 use crate::ui::*;
 use anti_webui::prelude::*;
 use anti_webui::shell::prelude::*;
@@ -357,7 +360,8 @@ pub fn panel(output: Output) -> Div {
         .h(46.0)
         .px(16.0_f32)
         .rounded(23.0_f32)
-        .dyn_style(|s| s.bg(colors().surface_container_highest))
+        .border(1.0_f32)
+        .dyn_style(|s| s.bg(frosted_subcard_bg()).border_color(frosted_border()))
         .child(sym(icons::SEARCH, 20.0, |c| c.on_surface_variant))
         .child(
             TextStyle::BODY_MEDIUM
@@ -408,7 +412,7 @@ pub fn panel(output: Output) -> Div {
             s.top(top.get())
                 .h(h)
                 .rounded((h / 2.0).min(28.0))
-                .bg(c.secondary_container)
+                .bg(c.secondary_container.with_alpha(0.62))
                 .opacity(lit.get().clamp(0.0, 1.0))
         });
 
@@ -446,16 +450,22 @@ pub fn panel(output: Output) -> Div {
         .gap(12.0_f32)
         .p(16.0_f32)
         .rounded(32.0_f32)
-        .shadows(elevation(4))
+        .border(1.0_f32)
+        .shadows(frosted_panel_shadows())
         .dyn_style(|s| {
-            let c = colors();
-            s.bg(c.surface_container).text_color(c.on_surface)
+            s.bg(frosted_panel_bg())
+                .border_color(frosted_border())
+                .text_color(colors().on_surface)
         })
         .child(field)
         .child(
             div()
                 .relative()
-                .h(LIST_H)
+                .h(LIST_H + 14.0)
+                .p(6.0_f32)
+                .rounded(20.0_f32)
+                .border(1.0_f32)
+                .dyn_style(|s| s.bg(frosted_card_bg()).border_color(frosted_border()))
                 .child(
                     div()
                         .node_ref(list)
@@ -525,9 +535,11 @@ fn footer(results: Memo<Vec<Entry>>, entries: Signal<Vec<Entry>>, query: Signal<
                     .items_center()
                     .justify_center()
                     .rounded(6.0_f32)
+                    .border(1.0_f32)
                     .dyn_style(|s| {
                         let c = colors();
-                        s.bg(c.surface_container_highest)
+                        s.bg(frosted_subcard_bg())
+                            .border_color(frosted_border())
                             .text_color(c.on_surface_variant)
                     }),
             )
@@ -712,7 +724,7 @@ fn kind_badge(text: &str, chosen: Memo<bool>) -> Div {
             s.rounded(12.0 + 8.0 * round.get()).bg(if chosen.get() {
                 c.primary
             } else {
-                c.surface_container_highest
+                frosted_nested_bg()
             })
         })
         .child(
@@ -739,7 +751,7 @@ fn thumbnail(path: PathBuf, written: Signal<HashSet<u64>>, id: u64) -> Div {
         .relative()
         .rounded(14.0_f32)
         .overflow_hidden()
-        .dyn_style(|s| s.bg(colors().surface_container_highest))
+        .dyn_style(|s| s.bg(frosted_nested_bg()))
         .child(
             div()
                 .absolute()

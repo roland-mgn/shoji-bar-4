@@ -3,7 +3,9 @@
 //! The month is its name between the ways to the months around it, the days of the week from
 //! Monday, and six weeks of days, those of the months around it faint. Today stands on a cookie.
 
-use crate::theme::{TextStyle, colors, elevation};
+use crate::theme::{
+    TextStyle, colors, frosted_border, frosted_card_bg, frosted_panel_bg, frosted_panel_shadows,
+};
 use crate::ui::*;
 use anti_webui::prelude::*;
 use anti_webui::shell::prelude::*;
@@ -22,10 +24,12 @@ pub fn panel() -> Div {
         .gap(14.0_f32)
         .p(16.0_f32)
         .rounded(30.0_f32)
-        .shadows(elevation(3))
+        .border(1.0_f32)
+        .shadows(frosted_panel_shadows())
         .dyn_style(|s| {
-            let c = colors();
-            s.bg(c.surface_container).text_color(c.on_surface)
+            s.bg(frosted_panel_bg())
+                .border_color(frosted_border())
+                .text_color(colors().on_surface)
         })
         .child(settle_in(0, header()))
         .child(settle_in(1, month_view()))
@@ -318,7 +322,8 @@ fn month_view() -> Div {
         .pt(10.0_f32)
         .pb(12.0_f32)
         .rounded(20.0_f32)
-        .dyn_style(|s| s.bg(colors().surface_container_high))
+        .border(1.0_f32)
+        .dyn_style(|s| s.bg(frosted_card_bg()).border_color(frosted_border()))
         .child(nav)
         .child(week)
         .child(days)
@@ -441,7 +446,8 @@ fn gauges() -> Div {
             .px(8.0_f32)
             .py(14.0_f32)
             .rounded(20.0_f32)
-            .dyn_style(|s| s.bg(colors().surface_container_high))
+            .border(1.0_f32)
+            .dyn_style(|s| s.bg(frosted_card_bg()).border_color(frosted_border()))
             .child(
                 // The ring is as big as it draws itself; the icon sits in its middle.
                 div()

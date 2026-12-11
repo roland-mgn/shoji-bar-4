@@ -53,16 +53,6 @@ pub fn view(output: Output, at: BarPlacement) -> Div {
         trailing.flex_row().min_w(0.0)
     };
     root.dyn_style(|s| s.text_color(colors().on_surface))
-        // Faint, but enough for the compositor to blur what is behind it: it blurs behind what is
-        // at least a quarter opaque.
-        .child(
-            div()
-                .absolute()
-                .z_index(-1)
-                .inset(0.0)
-                .pointer_events_none()
-                .dyn_style(|s| s.bg(colors().surface.with_alpha(0.34))),
-        )
         .child(
             leading
                 .child(launcher_island(output.clone(), at))
@@ -492,7 +482,6 @@ pub fn focused_island(active: Memo<Option<Focused>>, at: BarPlacement) -> Show {
                             },
                         )),
                 )
-                .child(edge_fade())
         },
     )
     .enter(|s| s.opacity(0.0_f32).scale(0.8_f32))
@@ -506,10 +495,6 @@ fn flow() -> Spring {
 }
 /// How long what goes takes to be gone, with room to spare.
 const GOING: Duration = Duration::from_millis(450);
-/// How wide the fade at the end of the window island is: as wide as the room after a title, so
-/// that it is over nothing until a title is cut off.
-const EDGE: f32 = 14.0;
-
 /// Runs `f` once what started going now has gone.
 fn after_going(f: impl FnOnce() + 'static) {
     set_timeout(GOING, f);
@@ -527,34 +512,6 @@ fn place_of(first: bool, here: impl Fn() -> bool + 'static) -> Animated<f32> {
         }
     });
     place
-}
-
-/// The end of the window island fading into it, over a title that is wider than it is for now.
-/// It is drawn in the island's own round end, which it would otherwise stick out of.
-fn edge_fade() -> Svg {
-    svg()
-        .absolute()
-        .top(0.0)
-        .right(0.0)
-        .w(EDGE)
-        .h(ISLAND)
-        .pointer_events_none()
-        .dyn_style(|s| {
-            let c = colors().surface_container;
-            s.fill(
-                Gradient::linear(0.0, 0.0, EDGE, 0.0)
-                    .units(GradientUnits::UserSpace)
-                    .stop(0.0, c.with_alpha(0.0))
-                    .stop(1.0, c),
-            )
-        })
-        .child(svg::rounded_rect(
-            (EDGE - ISLAND) as f64,
-            0.0,
-            ISLAND as f64,
-            ISLAND as f64,
-            (ISLAND / 2.0) as f64,
-        ))
 }
 
 /// A window's current application icon.

@@ -2,7 +2,10 @@
 //! cards that slide in, and stay in a list in quick settings until they are cleared.
 
 use crate::appinfo::{app_by_id, app_icon, icon_file};
-use crate::theme::{TextStyle, colors, elevation};
+use crate::theme::{
+    TextStyle, colors, frosted_border, frosted_card_bg, frosted_panel_bg, frosted_panel_shadows,
+    frosted_subcard_bg,
+};
 use crate::ui::*;
 use anti_webui::prelude::*;
 use anti_webui::shell::Urgency;
@@ -139,8 +142,13 @@ pub fn card(n: Notification, popup: bool) -> Div {
         .gap(6.0_f32)
         .p(14.0_f32)
         .rounded(20.0_f32)
+        .border(1.0_f32)
         .overflow_hidden()
-        .shadows(if popup { elevation(3) } else { Vec::new() })
+        .shadows(if popup {
+            frosted_panel_shadows()
+        } else {
+            Vec::new()
+        })
         .on_hover(move |h| hovered.set(h))
         .on_click(move |_| {
             if has_default {
@@ -150,11 +158,17 @@ pub fn card(n: Notification, popup: bool) -> Div {
         .dyn_style(move |s| {
             let c = colors();
             if urgent {
-                s.bg(c.error_container).text_color(c.on_error_container)
+                s.bg(c.error_container)
+                    .border_color(c.error)
+                    .text_color(c.on_error_container)
             } else if popup {
-                s.bg(c.surface_container_high).text_color(c.on_surface)
+                s.bg(frosted_panel_bg())
+                    .border_color(frosted_border())
+                    .text_color(c.on_surface)
             } else {
-                s.bg(c.surface_container_highest).text_color(c.on_surface)
+                s.bg(frosted_subcard_bg())
+                    .border_color(frosted_border())
+                    .text_color(c.on_surface)
             }
         })
         .child(
@@ -308,7 +322,8 @@ pub fn history(order: usize) -> Div {
                         .gap(8.0_f32)
                         .h(64.0)
                         .rounded(22.0_f32)
-                        .dyn_style(|s| s.bg(colors().surface_container_high))
+                        .border(1.0_f32)
+                        .dyn_style(|s| s.bg(frosted_card_bg()).border_color(frosted_border()))
                         .child(sym(symbol, 20.0, |c| c.outline))
                         .child(
                             static_txt(TextStyle::BODY_MEDIUM, said)

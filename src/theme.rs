@@ -149,6 +149,97 @@ pub fn elevation(level: u8) -> Vec<BoxShadow> {
     };
     vec![shadow(key, 0.30), shadow(ambient, 0.15)]
 }
+
+/// Crisp 1px inset icy glass rim and light drop shadow safe under `LAYER_ICE_MASK`.
+pub fn glass_shadows(drop_alpha: f32) -> Vec<BoxShadow> {
+    vec![
+        BoxShadow {
+            offset_x: 0.0,
+            offset_y: 0.0,
+            blur: 0.0,
+            spread: 1.0,
+            color: rgba(0xf4fbff00).with_alpha(0.56),
+            inset: true,
+        },
+        BoxShadow {
+            offset_x: 0.0,
+            offset_y: 2.0,
+            blur: 8.0,
+            spread: 0.0,
+            color: rgba(0x00000000).with_alpha(drop_alpha),
+            inset: false,
+        },
+    ]
+}
+
+/// Blends `base` toward `accent` by `mix` (0..1) and applies `alpha` for vibrant crystal surfaces.
+pub fn glass_tint(base: Color, accent: Color, mix: f32, alpha: f32) -> Color {
+    let t = mix.clamp(0.0, 1.0);
+    let lerp = |a: f32, b: f32| ((a + (b - a) * t).clamp(0.0, 1.0) * 255.0).round() as u32;
+    rgb((lerp(base.r, accent.r) << 16) | (lerp(base.g, accent.g) << 8) | lerp(base.b, accent.b))
+        .with_alpha(alpha)
+}
+
+/// Bright, vibrant translucent tint for floating Crystal Ice pills (bar, dock, OSD).
+pub fn pill_bg(alpha_dark: f32) -> Color {
+    let c = colors();
+    if is_dark() {
+        glass_tint(c.surface_container, c.primary, 0.24, alpha_dark)
+    } else {
+        glass_tint(rgb(0xffffff), c.primary_container, 0.30, (alpha_dark + 0.08).min(0.65))
+    }
+}
+
+/// Outer panel fill for iced menus (stays in the `[0.27, 0.56)` crystal ice band).
+pub fn frosted_panel_bg() -> Color {
+    let c = colors();
+    if is_dark() {
+        glass_tint(c.surface_container, c.primary, 0.16, 0.36)
+    } else {
+        glass_tint(rgb(0xffffff), c.primary_container, 0.26, 0.36)
+    }
+}
+
+/// Mode-aware translucent inner card fill (pushes combined alpha above `0.56` for smooth frosted blur).
+pub fn frosted_card_bg() -> Color {
+    if is_dark() {
+        rgba(0x22283600).with_alpha(0.42)
+    } else {
+        rgba(0xf6f9ff00).with_alpha(0.52)
+    }
+}
+
+/// Mode-aware inner tile/search/keycap/notification fill (pushes combined alpha above `0.56` for smooth frosted blur).
+pub fn frosted_subcard_bg() -> Color {
+    if is_dark() {
+        rgba(0x2a314200).with_alpha(0.44)
+    } else {
+        rgba(0xffffff00).with_alpha(0.56)
+    }
+}
+
+/// Sub-elements layered inside an already-frosted card, avoiding double-darkening.
+pub fn frosted_nested_bg() -> Color {
+    if is_dark() {
+        rgba(0xffffff00).with_alpha(0.08)
+    } else {
+        rgba(0xffffff00).with_alpha(0.40)
+    }
+}
+
+/// Crisp edge hairline separating layered frosted cards from the iced menu glass.
+pub fn frosted_border() -> Color {
+    if is_dark() {
+        rgba(0xeaf4ff00).with_alpha(0.18)
+    } else {
+        rgba(0xffffff00).with_alpha(0.72)
+    }
+}
+
+/// Crisp 1px inset crystal rim and halo-free drop shadow matching floating pills.
+pub fn frosted_panel_shadows() -> Vec<BoxShadow> {
+    glass_shadows(0.20)
+}
 /// A color as `0xRRGGBB`.
 pub fn hex_of(c: Color) -> u32 {
     let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u32;

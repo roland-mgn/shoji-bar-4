@@ -4,7 +4,7 @@
 
 use crate::quick_settings::section;
 use crate::settings::settings;
-use crate::theme::{TextStyle, colors};
+use crate::theme::{TextStyle, colors, frosted_border, frosted_nested_bg};
 use crate::ui::*;
 use anti_webui::prelude::*;
 use anti_webui::shell::prelude::*;
@@ -244,7 +244,8 @@ fn stats(b: Battery) -> Div {
                         .px(12.0_f32)
                         .py(10.0_f32)
                         .rounded(16.0_f32)
-                        .dyn_style(|s| s.bg(colors().surface_container_highest))
+                        .border(1.0_f32)
+                        .dyn_style(|s| s.bg(frosted_nested_bg()).border_color(frosted_border()))
                         .child(
                             div()
                                 .flex()

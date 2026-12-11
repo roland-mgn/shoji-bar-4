@@ -263,7 +263,7 @@ pub(crate) fn surface_at(
                         .z_index(-1)
                         .inset(0.0)
                         .pointer_events_none()
-                        .dyn_style(|s| s.bg(crate::theme::colors().scrim.with_alpha(0.32)))
+                        .dyn_style(|s| s.bg(crate::theme::colors().scrim.with_alpha(0.18)))
                 },
             )
             .appear()

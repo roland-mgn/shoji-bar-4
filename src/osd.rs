@@ -1,7 +1,7 @@
 //! A pill above the dock that shows the volume or the brightness for a moment after either
 //! changes, however it was changed.
 
-use crate::theme::{TextStyle, colors, elevation};
+use crate::theme::{TextStyle, colors, glass_shadows, pill_bg};
 use crate::ui::*;
 use anti_webui::prelude::*;
 use anti_webui::shell::prelude::*;
@@ -149,11 +149,8 @@ fn pill(
         .gap(12.0_f32)
         .px(12.0_f32)
         .rounded(24.0_f32)
-        .shadows(elevation(3))
-        .dyn_style(|s| {
-            let c = colors();
-            s.bg(c.surface_container_high).text_color(c.on_surface)
-        })
+        .shadows(glass_shadows(0.20))
+        .dyn_style(|s| s.bg(pill_bg(0.42)).text_color(colors().on_surface))
         .child(
             div()
                 .size(30.0)

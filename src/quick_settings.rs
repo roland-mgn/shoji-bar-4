@@ -6,7 +6,10 @@
 use crate::bar::wifi_icon;
 use crate::power_dialog::Ask;
 use crate::settings::{ThemeMode, settings};
-use crate::theme::{TextStyle, colors, elevation};
+use crate::theme::{
+    TextStyle, colors, frosted_border, frosted_card_bg, frosted_panel_bg, frosted_panel_shadows,
+    frosted_subcard_bg,
+};
 use crate::ui::*;
 use anti_webui::prelude::*;
 use anti_webui::shell::BatteryState;
@@ -112,10 +115,12 @@ pub fn panel(output: Output) -> Div {
         .rounded(30.0_f32)
         // Pages going out to the side go out of sight at its edge.
         .overflow_hidden()
-        .shadows(elevation(3))
+        .border(1.0_f32)
+        .shadows(frosted_panel_shadows())
         .dyn_style(|s| {
-            let c = colors();
-            s.bg(c.surface_container).text_color(c.on_surface)
+            s.bg(frosted_panel_bg())
+                .border_color(frosted_border())
+                .text_color(colors().on_surface)
         })
         .child(
             div()
@@ -161,7 +166,8 @@ pub fn section() -> Div {
         .gap(10.0_f32)
         .p(14.0_f32)
         .rounded(22.0_f32)
-        .dyn_style(|s| s.bg(colors().surface_container_high))
+        .border(1.0_f32)
+        .dyn_style(|s| s.bg(frosted_card_bg()).border_color(frosted_border()))
 }
 
 fn greeting() -> &'static str {
@@ -273,19 +279,25 @@ fn header() -> Div {
                                         .gap(3.0_f32)
                                         .py(8.0_f32)
                                         .rounded(16.0_f32)
+                                        .border(1.0_f32)
                                         .dyn_style(move |st| {
                                             let c = colors();
                                             let a = appear.get();
                                             let danger = matches!(action, Power::Ask(_));
                                             st.bg(if danger {
-                                                c.error_container
+                                                c.error_container.with_alpha(0.78)
                                             } else {
-                                                c.secondary_container
+                                                frosted_subcard_bg()
+                                            })
+                                            .border_color(if danger {
+                                                c.error.with_alpha(0.35)
+                                            } else {
+                                                frosted_border()
                                             })
                                             .text_color(if danger {
                                                 c.on_error_container
                                             } else {
-                                                c.on_secondary_container
+                                                c.on_surface
                                             })
                                             .opacity(a.clamp(0.0, 1.0))
                                             .scale(0.6 + 0.4 * a)
@@ -391,7 +403,7 @@ fn tile(
             s.rounded(11.0 + 7.0 * r).bg(if on() {
                 c.on_primary.with_alpha(0.16)
             } else {
-                c.secondary_container
+                c.on_surface.with_alpha(0.10)
             })
         })
         .child(
@@ -425,6 +437,7 @@ fn tile(
             .items_center()
             .gap(10.0_f32)
             .px(10.0_f32)
+            .border(1.0_f32)
             .on_active(move |a| pressed.set(a))
             .on_click({
                 let click = click.clone();
@@ -444,9 +457,14 @@ fn tile(
                 s.rounded(16.0 + 12.0 * r)
                     .scale(squash.get())
                     .bg(if on() {
-                        c.primary
+                        c.primary.with_alpha(0.84)
                     } else {
-                        c.surface_container_highest
+                        frosted_subcard_bg()
+                    })
+                    .border_color(if on() {
+                        c.primary.with_alpha(0.0)
+                    } else {
+                        frosted_border()
                     })
                     .text_color(content(&c))
                     .opacity(if available() { 1.0 } else { 0.45_f32 })

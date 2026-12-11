@@ -3,7 +3,9 @@
 
 use crate::panels::close;
 use crate::placement::{AnchorPoint, BarPlacement};
-use crate::theme::{TextStyle, colors, elevation};
+use crate::theme::{
+    TextStyle, colors, frosted_border, frosted_card_bg, frosted_panel_bg, frosted_panel_shadows,
+};
 use crate::ui::*;
 use anti_webui::prelude::*;
 use anti_webui::shell::prelude::*;
@@ -146,8 +148,9 @@ pub fn panel(output: Output, anchor: Option<AnchorPoint>, at: BarPlacement) -> D
     panel
         .p(16.0_f32)
         .rounded(30.0_f32)
-        .shadows(elevation(3))
-        .dyn_style(|s| s.bg(colors().surface_container))
+        .border(1.0_f32)
+        .shadows(frosted_panel_shadows())
+        .dyn_style(|s| s.bg(frosted_panel_bg()).border_color(frosted_border()))
         .child(
             div()
                 .relative()
@@ -156,12 +159,15 @@ pub fn panel(output: Output, anchor: Option<AnchorPoint>, at: BarPlacement) -> D
                 .gap(14.0_f32)
                 .p(16.0_f32)
                 .rounded(22.0_f32)
+                .border(1.0_f32)
                 .overflow_hidden()
                 // Its own stacking context, so that the cover and its veil stay behind the rest.
                 .z_index(0)
                 .dyn_style(move |s| {
                     let c = colors();
-                    s.bg(c.secondary_container).text_color(fg(&c))
+                    s.bg(frosted_card_bg())
+                        .border_color(frosted_border())
+                        .text_color(fg(&c))
                 })
                 .child(backdrop(art))
                 .child(about(current, art, fg))
