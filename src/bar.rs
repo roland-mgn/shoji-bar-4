@@ -29,13 +29,13 @@ pub fn view(output: Output, at: BarPlacement) -> Div {
         .z_index(0)
         .flex()
         .items_center()
-        .gap(10.0_f32);
+        .gap(8.0_f32);
     root = if vertical {
         root.flex_col().px(6.0_f32).py(14.0_f32)
     } else {
-        root.flex_row().px(14.0_f32)
+        root.flex_row().px(10.0_f32)
     };
-    let leading = div().flex().items_center().gap(10.0_f32).flex_1();
+    let leading = div().flex().items_center().gap(8.0_f32).flex_1();
     let leading = if vertical {
         leading.flex_col().min_h(0.0)
     } else {
@@ -45,7 +45,7 @@ pub fn view(output: Output, at: BarPlacement) -> Div {
         .flex()
         .items_center()
         .justify_end()
-        .gap(10.0_f32)
+        .gap(8.0_f32)
         .flex_1();
     let trailing = if vertical {
         trailing.flex_col().min_h(0.0)
@@ -1057,7 +1057,7 @@ fn status_island(output: Output, at: BarPlacement) -> Div {
     let content = if vertical {
         bar_island(at).py(10.0_f32).gap(7.0_f32)
     } else {
-        bar_island(at).px(12.0_f32).gap(9.0_f32)
+        bar_island(at).px(10.0_f32).gap(8.0_f32)
     };
     let content = content
         .on_click(move |_| toggle(&output, Panel::QuickSettings))
@@ -1068,6 +1068,30 @@ fn status_island(output: Output, at: BarPlacement) -> Div {
                 s
             }
         })
+        .child(show(
+            move || crate::gpu::nvidia_active().get(),
+            move || {
+                let badge = div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(3.0_f32)
+                    .px(5.0_f32)
+                    .py(1.0_f32)
+                    .rounded(10.0_f32)
+                    .dyn_style(|s| {
+                        let c = colors();
+                        s.bg(c.primary_container)
+                            .text_color(c.on_primary_container)
+                    })
+                    .child(sym(icons::MEMORY, 13.0, |c| c.on_primary_container));
+                if vertical {
+                    badge
+                } else {
+                    badge.child(static_txt(TextStyle::LABEL_SMALL, "RTX"))
+                }
+            },
+        ))
         .child(dyn_sym(
             move || match net.wifi() {
                 Some(ap) => wifi_icon(ap.strength),

@@ -40,9 +40,36 @@ thread_local! {
 
 /// Opens the panel at a page, on the output where the window with the keyboard is.
 pub fn open_at(page: Page) {
-    START.with(|s| s.set(page));
     if let Some(output) = crate::ipc::focused_output() {
-        crate::panels::open(&output, crate::panels::Panel::QuickSettings);
+        open_at_output(&output, page);
+    }
+}
+
+/// Opens the panel directly at `page` on `output`.
+pub fn open_at_output(output: &str, page: Page) {
+    let is_open_here = crate::panels::current()
+        .is_some_and(|(o, p)| o == output && p == crate::panels::Panel::QuickSettings);
+    if is_open_here {
+        go(page);
+    } else {
+        START.with(|s| s.set(page));
+        crate::panels::open(output, crate::panels::Panel::QuickSettings);
+    }
+}
+
+/// Toggles the panel directly at `page` on `output` (closes if already showing `page`, else switches/opens).
+pub fn toggle_at(output: &str, page: Page) {
+    let is_open_here = crate::panels::current()
+        .is_some_and(|(o, p)| o == output && p == crate::panels::Panel::QuickSettings);
+    if is_open_here {
+        if page_signal().is_some_and(|p| p.get_untracked() == page) {
+            crate::panels::close();
+        } else {
+            go(page);
+        }
+    } else {
+        START.with(|s| s.set(page));
+        crate::panels::open(output, crate::panels::Panel::QuickSettings);
     }
 }
 
@@ -150,12 +177,12 @@ fn main_page() -> Div {
         .gap(12.0_f32)
         .child(settle_in(0, header()))
         .child(tiles())
-        .child(settle_in(4, sliders()))
+        .child(settle_in(5, sliders()))
         .child(show(
             || battery().available(),
-            || settle_in(5, crate::battery_card::card()),
+            || settle_in(6, crate::battery_card::card()),
         ))
-        .child(crate::notify::history(6))
+        .child(crate::notify::history(7))
 }
 
 /// A section of the panel on a card of its own.
@@ -512,6 +539,19 @@ fn tiles() -> Div {
     };
     let row = || div().flex().flex_row().gap(8.0_f32);
     let dark = move || crate::theme::is_dark();
+    let display = signal(crate::wm::DisplayState {
+        mode: "extend".into(),
+        hdr: true,
+        external_name: None,
+        hdr_supported: false,
+    });
+    crate::wm::query_display(move |res| {
+        if let Some(s) = res
+            && display.is_alive()
+        {
+            display.set(s);
+        }
+    });
     div()
         .flex()
         .flex_col()
@@ -662,6 +702,76 @@ fn tiles() -> Div {
                         }
                     },
                     Some(Page::Sound),
+                )),
+        )
+        .child(
+            settle_in(4, row())
+                .child(tile(
+                    || icons::BRIGHTNESS_6,
+                    "HDR10",
+                    move || {
+                        let d = display.get();
+                        if !d.hdr_supported {
+                            "SDR only".into()
+                        } else {
+                            let name = d.external_name.as_deref().unwrap_or("Ext");
+                            format!("{name} · {}", if d.hdr { "On" } else { "Off" })
+                        }
+                    },
+                    move || {
+                        let d = display.get();
+                        d.hdr_supported && d.hdr
+                    },
+                    move || display.get().hdr_supported,
+                    move || {
+                        let next = !display.with(|d| d.hdr);
+                        crate::wm::set_display(None, Some(next), move |res| {
+                            if let Some(s) = res
+                                && display.is_alive()
+                            {
+                                display.set(s);
+                            }
+                        });
+                    },
+                    None,
+                ))
+                .child(tile(
+                    || icons::DESKTOP_WINDOWS,
+                    "Display",
+                    move || {
+                        let d = display.get();
+                        if d.external_name.is_none() {
+                            "Laptop only".into()
+                        } else {
+                            match d.mode.as_str() {
+                                "desk" => "Desk only".into(),
+                                "bed" => "Bed only".into(),
+                                "mirror" => "Mirror".into(),
+                                _ => "Extend".into(),
+                            }
+                        }
+                    },
+                    move || {
+                        let d = display.get();
+                        d.external_name.is_some() && d.mode != "bed"
+                    },
+                    move || display.get().external_name.is_some(),
+                    move || {
+                        let cur = display.with(|d| d.mode.clone());
+                        let next = match cur.as_str() {
+                            "extend" => "desk",
+                            "desk" => "bed",
+                            _ => "extend",
+                        };
+                        crate::wm::set_display(Some(next.to_owned()), None, move |res| {
+                            if let Some(s) = res
+                                && display.is_alive()
+                            {
+                                display.set(s);
+                            }
+                        });
+                    },
+                    None,
                 )),
         )
 }

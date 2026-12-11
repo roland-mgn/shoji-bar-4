@@ -7,6 +7,7 @@ mod calendar;
 mod clipboard;
 mod crash;
 mod dock;
+mod gpu;
 mod ipc;
 mod launcher;
 mod lock;

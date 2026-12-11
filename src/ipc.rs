@@ -128,6 +128,19 @@ pub fn focused_output() -> Option<String> {
 fn run(line: &str) -> Result<String, String> {
     let words: Vec<&str> = line.split_whitespace().collect();
     match words.as_slice() {
+        ["toggle" | "open", "wallpaper" | "settings", rest @ ..] => {
+            let output = rest
+                .first()
+                .map(|s| s.to_string())
+                .or_else(focused_output)
+                .ok_or("no output")?;
+            if words[0] == "toggle" {
+                crate::quick_settings::toggle_at(&output, crate::quick_settings::Page::Settings);
+            } else {
+                crate::quick_settings::open_at_output(&output, crate::quick_settings::Page::Settings);
+            }
+            Ok(String::new())
+        }
         ["toggle" | "open", name, rest @ ..] => {
             let panel = Panel::from_name(name).ok_or_else(|| format!("no panel called {name}"))?;
             let output = rest

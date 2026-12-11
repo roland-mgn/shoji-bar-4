@@ -5,7 +5,7 @@ use crate::settings::{BarPosition, settings};
 use anti_webui::prelude::*;
 use anti_webui::shell::prelude::*;
 
-pub const HEIGHT: i32 = 38;
+pub const HEIGHT: i32 = 36;
 pub const WIDTH: i32 = 52;
 const CLEARANCE: f32 = 6.0;
 

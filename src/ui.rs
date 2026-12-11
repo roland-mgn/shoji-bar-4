@@ -96,7 +96,7 @@ pub fn settle_in(order: usize, node: Div) -> Div {
 
 /// A floating container of the bar: a pill on `surface_container`.
 /// How tall an island of the bar is.
-pub const ISLAND: f32 = 32.0;
+pub const ISLAND: f32 = 30.0;
 
 pub fn island() -> Div {
     div()
