@@ -23,7 +23,10 @@
 //! the question: the dialog closes.
 
 use crate::appinfo::{app_for, app_id_icon};
-use crate::theme::{TextStyle, colors, elevation};
+use crate::theme::{
+    TextStyle, colors, elevation, frosted_border, frosted_card_bg, frosted_nested_bg,
+    frosted_panel_bg, frosted_panel_shadows,
+};
 use crate::ui::*;
 use anti_webui::prelude::*;
 use anti_webui::shell::prelude::*;
@@ -425,10 +428,12 @@ pub fn panel() -> Div {
         .flex()
         .flex_col()
         .gap(16.0_f32)
-        .shadows(elevation(3))
+        .border(1.0_f32)
+        .shadows(frosted_panel_shadows())
         .dyn_style(|s| {
-            let c = colors();
-            s.bg(c.surface_container_high).text_color(c.on_surface)
+            s.bg(frosted_panel_bg())
+                .border_color(frosted_border())
+                .text_color(colors().on_surface)
         })
         // Clicks on it are not clicks outside it.
         .on_click(|e| e.stop_propagation())
@@ -450,7 +455,15 @@ pub fn panel() -> Div {
                 .w_full()
                 .dyn_style(|s| s.text_color(colors().on_surface_variant)),
         )
-        .child(list)
+        .child(
+            div()
+                .w_full()
+                .p(6.0_f32)
+                .rounded(20.0_f32)
+                .border(1.0_f32)
+                .dyn_style(|s| s.bg(frosted_card_bg()).border_color(frosted_border()))
+                .child(list),
+        )
         .child(
             div()
                 .w_full()
@@ -495,7 +508,7 @@ fn row(source: Source, index: usize, chosen: Signal<usize>) -> Div {
         .on_active(move |a| pressed.set(a))
         .dyn_style(move |s| {
             let c = colors();
-            s.bg(c.secondary_container.with_alpha(lit.get()))
+            s.bg(c.secondary_container.with_alpha(lit.get() * 0.65))
                 .scale(squash.get())
         })
         .on_click(move |_| {
@@ -510,7 +523,18 @@ fn row(source: Source, index: usize, chosen: Signal<usize>) -> Div {
                 .min_w(0.0)
                 .flex_1()
                 .overflow_hidden()
-                .child(static_txt(TextStyle::TITLE_SMALL, source.title.clone()))
+                .child(
+                    static_txt(TextStyle::TITLE_SMALL, source.title.clone())
+                        .transition_of([Prop::TextColor], Transition::ms(160))
+                        .dyn_style(move |s| {
+                            let c = colors();
+                            s.text_color(if chosen.get() == index {
+                                c.on_secondary_container
+                            } else {
+                                c.on_surface
+                            })
+                        }),
+                )
                 .child(
                     static_txt(TextStyle::BODY_SMALL, source.detail.clone())
                         .dyn_style(|s| s.text_color(colors().on_surface_variant)),
@@ -552,8 +576,9 @@ fn thumb(source: &Source) -> Div {
         .flex_none()
         .relative()
         .rounded(10.0_f32)
+        .border(1.0_f32)
         .overflow_hidden()
-        .dyn_style(|s| s.bg(colors().surface_container_highest))
+        .dyn_style(|s| s.bg(frosted_nested_bg()).border_color(frosted_border()))
         .child(dyn_view(move || {
             let shot = found
                 .get()
