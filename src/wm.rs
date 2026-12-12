@@ -11,6 +11,7 @@ use crate::settings::settings;
 use crate::theme::{current_seed, hex_of, is_dark, scheme_for};
 use anti_webui::prelude::*;
 use anti_webui_md3e::ColorScheme;
+use std::cell::Cell;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
@@ -33,12 +34,36 @@ struct State {
     ended: u64,
 }
 
+const DISPLAY_INIT_ID: u64 = 9001;
+
 static STATE: Mutex<State> = Mutex::new(State { latest: None, ended: 0 });
 static CHANGED: Condvar = Condvar::new();
+static DISPLAY_TX: Mutex<Option<UiSender<DisplayState>>> = Mutex::new(None);
+
+thread_local! {
+    static DISPLAY: Cell<Option<Signal<DisplayState>>> = const { Cell::new(None) };
+}
+
+/// Shared reactive display state kept synchronized with ShojiWM over IPC.
+pub fn display_state() -> Signal<DisplayState> {
+    DISPLAY.with(|slot| {
+        slot.get().unwrap_or_else(|| {
+            let (sig, _) = create_root(|| signal(DisplayState::default()));
+            slot.set(Some(sig));
+            sig
+        })
+    })
+}
 
 /// Sends the scheme whenever it changes, for as long as the shell runs. Call once, from the root,
 /// after [`crate::theme::install`].
 pub fn share_theme() {
+    let _ = display_state();
+    let tx = ui_channel(|state: DisplayState| {
+        display_state().set(state);
+    });
+    *DISPLAY_TX.lock().unwrap() = Some(tx);
+
     effect(move || {
         let s = settings().get();
         let scheme = scheme_for(current_seed(&s), s.palette, is_dark());
@@ -110,56 +135,215 @@ fn keep_connected() {
     }
 }
 
-/// Current display mode and external HDR10 state reported by ShojiWM (`display.get`).
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct DisplayState {
-    pub mode: String,
-    pub hdr: bool,
-    pub external_name: Option<String>,
-    pub hdr_supported: bool,
+/// Returns whether an output connector name refers to an internal laptop panel.
+pub fn is_internal_output_name(name: &str) -> bool {
+    name.starts_with("eDP") || name.starts_with("LVDS") || name.starts_with("DSI")
 }
 
-fn parse_display_state(res: &serde_json::Value) -> DisplayState {
+/// Metadata and state for a single physically connected output reported by ShojiWM.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct DisplayOutput {
+    pub name: String,
+    pub internal: bool,
+    pub enabled: bool,
+    pub state: String,
+    pub make: Option<String>,
+    pub model: Option<String>,
+    pub description: Option<String>,
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+    pub refresh_hz: Option<f64>,
+    pub scale: Option<f64>,
+    pub hdr_supported: bool,
+    pub hdr_active: bool,
+}
+
+impl DisplayOutput {
+    /// Short display label suitable for tile subtitles and compact summaries.
+    pub fn short_name(&self) -> String {
+        if self.internal {
+            return "Built-in".into();
+        }
+        if let Some(model) = self.model.as_deref().map(str::trim)
+            && !model.is_empty()
+            && !model.eq_ignore_ascii_case("unknown")
+            && model != self.name
+        {
+            return model.to_owned();
+        }
+        self.name.clone()
+    }
+
+    /// Descriptive display title including the connector name.
+    pub fn display_title(&self) -> String {
+        if self.internal {
+            return format!("Built-in display · {}", self.name);
+        }
+        if let Some(model) = self.model.as_deref().map(str::trim)
+            && !model.is_empty()
+            && !model.eq_ignore_ascii_case("unknown")
+            && model != self.name
+        {
+            return format!("{model} · {}", self.name);
+        }
+        self.name.clone()
+    }
+
+    /// Formatted resolution and refresh rate (e.g. `"2560×1600 · 165 Hz"`).
+    pub fn resolution_summary(&self) -> Option<String> {
+        let (w, h) = (self.width?, self.height?);
+        match self.refresh_hz {
+            Some(hz) if hz > 0.0 => Some(format!("{w}×{h} · {hz:.0} Hz")),
+            _ => Some(format!("{w}×{h}")),
+        }
+    }
+}
+
+/// Current display mode, HDR10 setting, and connected outputs reported by ShojiWM.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DisplayState {
+    pub loaded: bool,
+    pub mode: String,
+    pub hdr: bool,
+    pub outputs: Vec<DisplayOutput>,
+}
+
+impl Default for DisplayState {
+    fn default() -> Self {
+        Self {
+            loaded: false,
+            mode: "desk".into(),
+            hdr: false,
+            outputs: Vec::new(),
+        }
+    }
+}
+
+impl DisplayState {
+    pub fn internal(&self) -> Option<&DisplayOutput> {
+        self.outputs.iter().find(|o| o.internal)
+    }
+
+    pub fn external(&self) -> Option<&DisplayOutput> {
+        self.outputs.iter().find(|o| !o.internal)
+    }
+
+    pub fn has_external(&self) -> bool {
+        self.external().is_some()
+    }
+
+    pub fn hdr_supported(&self) -> bool {
+        self.outputs.iter().any(|o| !o.internal && o.hdr_supported)
+    }
+
+    pub fn hdr_active(&self) -> bool {
+        self.outputs.iter().any(|o| !o.internal && o.hdr_active)
+    }
+
+    pub fn effective_mode(&self) -> &str {
+        if self.has_external() {
+            self.mode.as_str()
+        } else {
+            "bed"
+        }
+    }
+}
+
+fn opt_string(val: Option<&serde_json::Value>) -> Option<String> {
+    val.and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+}
+
+pub(crate) fn parse_display_state(res: &serde_json::Value) -> DisplayState {
     let mode = res
         .get("mode")
         .and_then(|v| v.as_str())
         .unwrap_or("extend")
         .to_owned();
-    let hdr = res.get("hdr").and_then(|v| v.as_bool()).unwrap_or(true);
-    let outputs = res
+    let hdr = res.get("hdr").and_then(|v| v.as_bool()).unwrap_or(false);
+    let raw_outputs = res
         .get("outputs")
         .and_then(|v| v.as_array())
         .map(Vec::as_slice)
         .unwrap_or(&[]);
-    let mut external_name = None;
-    let mut hdr_supported = false;
-    for output in outputs {
-        let name = output.get("name").and_then(|v| v.as_str()).unwrap_or("");
-        let make = output.get("make").and_then(|v| v.as_str()).unwrap_or("");
-        if name.is_empty()
-            || name.starts_with("eDP")
-            || name.starts_with("LVDS")
-            || name.starts_with("DSI")
-            || make == "ShojiWM"
-        {
+    let mut outputs = Vec::new();
+    for output in raw_outputs {
+        let Some(name) = output
+            .get("name")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+        let make = opt_string(output.get("make"));
+        if make.as_deref() == Some("ShojiWM") {
             continue;
         }
-        if external_name.is_none() {
-            external_name = Some(name.to_owned());
-        }
-        if output
-            .get("hdrSupported")
+        let internal = output
+            .get("internal")
             .and_then(|v| v.as_bool())
-            .unwrap_or(false)
-        {
-            hdr_supported = true;
-        }
+            .unwrap_or_else(|| is_internal_output_name(name));
+        let enabled = output
+            .get("enabled")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(true);
+        let state = output
+            .get("state")
+            .and_then(|v| v.as_str())
+            .map(str::to_owned)
+            .unwrap_or_else(|| {
+                if !enabled {
+                    if !internal && mode == "mirror" {
+                        "mirror".to_owned()
+                    } else {
+                        "off".to_owned()
+                    }
+                } else {
+                    "active".to_owned()
+                }
+            });
+        let res_obj = output.get("resolution");
+        let width = res_obj
+            .and_then(|r| r.get("width"))
+            .and_then(|v| v.as_u64())
+            .and_then(|n| u32::try_from(n).ok());
+        let height = res_obj
+            .and_then(|r| r.get("height"))
+            .and_then(|v| v.as_u64())
+            .and_then(|n| u32::try_from(n).ok());
+        let refresh_hz = res_obj
+            .and_then(|r| r.get("refreshRate"))
+            .and_then(|v| v.as_f64());
+        outputs.push(DisplayOutput {
+            name: name.to_owned(),
+            internal,
+            enabled,
+            state,
+            make,
+            model: opt_string(output.get("model")),
+            description: opt_string(output.get("description")),
+            width,
+            height,
+            refresh_hz,
+            scale: output.get("scale").and_then(|v| v.as_f64()),
+            hdr_supported: output
+                .get("hdrSupported")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false),
+            hdr_active: output
+                .get("hdrActive")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false),
+        });
     }
+    outputs.sort_by_key(|o| !o.internal);
     DisplayState {
+        loaded: true,
         mode,
         hdr,
-        external_name,
-        hdr_supported,
+        outputs,
     }
 }
 
@@ -209,25 +393,45 @@ fn rpc_display(set_params: Option<serde_json::Value>) -> Option<DisplayState> {
     Some(parse_display_state(&result))
 }
 
-/// Queries ShojiWM's current display mode & HDR state off the UI thread.
-pub fn query_display(on_done: impl FnOnce(Option<DisplayState>) + 'static) {
-    let cb = std::cell::RefCell::new(Some(on_done));
-    let to_ui = ui_channel(move |res: Option<DisplayState>| {
-        if let Some(f) = cb.borrow_mut().take() {
-            f(res);
+enum DisplaySink {
+    Global(UiSender<DisplayState>),
+    Local(UiSender<Option<DisplayState>>),
+}
+
+impl DisplaySink {
+    fn send(&self, state: Option<DisplayState>) {
+        let Some(state) = state else {
+            return;
+        };
+        match self {
+            Self::Global(tx) => tx.send(state),
+            Self::Local(tx) => tx.send(Some(state)),
         }
-    });
+    }
+}
+
+fn display_sink() -> DisplaySink {
+    if let Some(tx) = DISPLAY_TX.lock().unwrap().as_ref().cloned() {
+        DisplaySink::Global(tx)
+    } else {
+        DisplaySink::Local(ui_channel(|res: Option<DisplayState>| {
+            if let Some(state) = res {
+                display_state().set(state);
+            }
+        }))
+    }
+}
+
+/// Refreshes ShojiWM's current display mode & HDR state into [`display_state`] off the UI thread.
+pub fn refresh_display() {
+    let sink = display_sink();
     let _ = std::thread::Builder::new()
         .name("shojiwm-display-get".into())
-        .spawn(move || to_ui.send(rpc_display(None)));
+        .spawn(move || sink.send(rpc_display(None)));
 }
 
 /// Updates ShojiWM's display mode and/or external HDR10 state off the UI thread.
-pub fn set_display(
-    mode: Option<String>,
-    hdr: Option<bool>,
-    on_done: impl FnOnce(Option<DisplayState>) + 'static,
-) {
+pub fn set_display(mode: Option<String>, hdr: Option<bool>) {
     let mut params = serde_json::Map::new();
     if let Some(m) = mode {
         params.insert("mode".into(), serde_json::Value::String(m));
@@ -235,35 +439,56 @@ pub fn set_display(
     if let Some(h) = hdr {
         params.insert("hdr".into(), serde_json::Value::Bool(h));
     }
-    let cb = std::cell::RefCell::new(Some(on_done));
-    let to_ui = ui_channel(move |res: Option<DisplayState>| {
-        if let Some(f) = cb.borrow_mut().take() {
-            f(res);
-        }
-    });
+    let sink = display_sink();
     let _ = std::thread::Builder::new()
         .name("shojiwm-display-set".into())
-        .spawn(move || to_ui.send(rpc_display(Some(serde_json::Value::Object(params)))));
+        .spawn(move || sink.send(rpc_display(Some(serde_json::Value::Object(params)))));
 }
 
-/// Sends the scheme now and each time it changes, until the connection ends.
-fn serve(stream: UnixStream) {
+fn handle_incoming_line(line: &str) {
+    let trimmed = line.trim();
+    if trimmed.is_empty() {
+        return;
+    }
+    let Ok(msg) = serde_json::from_str::<serde_json::Value>(trimmed) else {
+        return;
+    };
+    let payload = if msg.get("event").and_then(|v| v.as_str()) == Some("display.changed") {
+        msg.get("payload")
+    } else if msg.get("id").and_then(|v| v.as_u64()) == Some(DISPLAY_INIT_ID) {
+        msg.get("result")
+    } else {
+        None
+    };
+    if let Some(val) = payload {
+        let state = parse_display_state(val);
+        if let Some(tx) = DISPLAY_TX.lock().unwrap().as_ref().cloned() {
+            tx.send(state);
+        }
+    }
+}
+
+/// Sends the scheme now and each time it changes, and keeps display state synchronized,
+/// until the connection ends.
+fn serve(mut stream: UnixStream) {
     let Ok(reader) = stream.try_clone() else {
         return;
     };
+    let init_req = serde_json::json!({ "id": DISPLAY_INIT_ID, "method": "display.get" });
+    if writeln!(stream, "{init_req}").is_err() || stream.flush().is_err() {
+        return;
+    }
     let mine = STATE.lock().unwrap().ended;
-    // What the compositor sends (its broadcasts) is read and dropped; the end of it is the end
-    // of the connection.
     std::thread::spawn(move || {
         let mut lines = BufReader::new(reader);
         let mut line = String::new();
         while matches!(lines.read_line(&mut line), Ok(n) if n > 0) {
+            handle_incoming_line(&line);
             line.clear();
         }
         STATE.lock().unwrap().ended += 1;
         CHANGED.notify_all();
     });
-    let mut stream = stream;
     let mut sent: Option<String> = None;
     let mut state = STATE.lock().unwrap();
     loop {
@@ -288,5 +513,97 @@ fn serve(stream: UnixStream) {
             }
             _ => state = CHANGED.wait(state).unwrap(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_disabled_external_display_in_bed_mode() {
+        let json = serde_json::json!({
+            "mode": "bed",
+            "hdr": true,
+            "outputs": [
+                {
+                    "name": "DP-2",
+                    "internal": false,
+                    "enabled": false,
+                    "state": "off",
+                    "make": "LG",
+                    "model": "27GR95QE",
+                    "resolution": { "width": 2560, "height": 1440, "refreshRate": 240.0 },
+                    "hdrSupported": true,
+                    "hdrActive": false
+                },
+                {
+                    "name": "eDP-1",
+                    "internal": true,
+                    "enabled": true,
+                    "state": "active",
+                    "make": "AUO",
+                    "model": "0x1234",
+                    "resolution": { "width": 2560, "height": 1600, "refreshRate": 165.0 },
+                    "hdrSupported": false,
+                    "hdrActive": false
+                }
+            ]
+        });
+        let state = parse_display_state(&json);
+        assert!(state.loaded);
+        assert!(state.has_external());
+        assert_eq!(state.effective_mode(), "bed");
+        assert!(state.hdr_supported());
+        assert!(!state.hdr_active());
+        // Internal output sorts first
+        assert_eq!(state.outputs[0].name, "eDP-1");
+        let ext = state.external().unwrap();
+        assert_eq!(ext.name, "DP-2");
+        assert_eq!(ext.state, "off");
+        assert_eq!(ext.short_name(), "27GR95QE");
+        assert_eq!(ext.display_title(), "27GR95QE · DP-2");
+        assert_eq!(ext.resolution_summary().as_deref(), Some("2560×1440 · 240 Hz"));
+    }
+
+    #[test]
+    fn parses_mirrored_and_unplugged_and_filters_headless() {
+        let mirrored = serde_json::json!({
+            "mode": "mirror",
+            "hdr": true,
+            "outputs": [
+                { "name": "eDP-1", "enabled": true, "hdrSupported": false, "hdrActive": false },
+                { "name": "DP-2", "enabled": false, "state": "mirror", "hdrSupported": true, "hdrActive": false },
+                { "name": "HEADLESS-1", "make": "ShojiWM", "model": "Headless", "enabled": true }
+            ]
+        });
+        let m = parse_display_state(&mirrored);
+        assert!(m.has_external());
+        assert_eq!(m.effective_mode(), "mirror");
+        assert_eq!(m.outputs.len(), 2);
+        assert_eq!(m.external().unwrap().state, "mirror");
+
+        let unplugged = serde_json::json!({
+            "mode": "desk",
+            "hdr": true,
+            "outputs": [
+                {
+                    "name": "eDP-1",
+                    "internal": true,
+                    "enabled": true,
+                    "state": "active",
+                    "resolution": { "width": 2560, "height": 1600, "refreshRate": 165.0 },
+                    "hdrSupported": false,
+                    "hdrActive": false
+                }
+            ]
+        });
+        let u = parse_display_state(&unplugged);
+        assert!(!u.has_external());
+        assert_eq!(u.effective_mode(), "bed");
+        assert_eq!(
+            u.internal().unwrap().display_title(),
+            "Built-in display · eDP-1"
+        );
     }
 }

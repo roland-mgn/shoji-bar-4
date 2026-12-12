@@ -9,8 +9,8 @@ use anti_webui::prelude::*;
 use anti_webui::shell::prelude::*;
 use anti_webui::shell::{AccessPoint, BluetoothDevice, NetError, Security};
 use anti_webui_md3e::components::{
-    ButtonStyle, TextFieldStyle, indeterminate_circular_progress, indeterminate_linear_progress,
-    sized_icon, styled_button, styled_slider, switch, text_field,
+    ButtonStyle, Ink, TextFieldStyle, indeterminate_circular_progress,
+    indeterminate_linear_progress, sized_icon, styled_button, styled_slider, switch, text_field,
 };
 use anti_webui_md3e::icons::{self, Symbol};
 use std::cell::Cell;
@@ -965,5 +965,390 @@ fn stream_row(id: u32) -> Div {
                     .overflow_hidden(),
                 )
                 .child(styled_slider(value, slider_style()).w_full().my(-10.0)),
+        )
+}
+
+// Display.
+
+/// Display layout modes, optional HDR10 toggle, and connected monitor details.
+pub fn display_page() -> Div {
+    let display = crate::wm::display_state();
+    let mode_card = section()
+        .child(subheading("Mode"))
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(2.0_f32)
+                .child(display_mode_row(
+                    "desk",
+                    "External only",
+                    icons::DESKTOP_WINDOWS,
+                    true,
+                    display,
+                ))
+                .child(display_mode_row(
+                    "bed",
+                    "Built-in only",
+                    icons::LAPTOP_MAC,
+                    false,
+                    display,
+                ))
+                .child(display_mode_row(
+                    "extend",
+                    "Extend",
+                    icons::DEVICES,
+                    true,
+                    display,
+                ))
+                .child(display_mode_row(
+                    "mirror",
+                    "Mirror",
+                    icons::CAST_CONNECTED,
+                    true,
+                    display,
+                )),
+        );
+    let hdr_card = show(
+        move || display.with(|d| d.hdr_supported()),
+        move || {
+            let hdr_on = Binding::new(
+                move || display.with(|d| d.hdr),
+                |on| crate::wm::set_display(None, Some(on)),
+            );
+            section().child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(12.0_f32)
+                    .min_h(52.0)
+                    .px(8.0_f32)
+                    .py(6.0_f32)
+                    .child(
+                        div()
+                            .size(36.0)
+                            .rounded(18.0_f32)
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .flex_none()
+                            .transition_of(
+                                [Prop::Background, Prop::TextColor],
+                                Transition::ms(180).ease_out(),
+                            )
+                            .dyn_style(move |s| {
+                                let c = colors();
+                                if display.with(|d| d.hdr) {
+                                    s.bg(c.primary).text_color(c.on_primary)
+                                } else {
+                                    s.bg(c.secondary_container)
+                                        .text_color(c.on_secondary_container)
+                                }
+                            })
+                            .child(dyn_view(move || {
+                                sized_icon(
+                                    if display.with(|d| d.hdr) {
+                                        icons::HDR_ON
+                                    } else {
+                                        icons::HDR_OFF
+                                    },
+                                    18.0,
+                                )
+                            })),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_w(0.0)
+                            .overflow_hidden()
+                            .child(static_txt(TextStyle::TITLE_SMALL, "HDR10"))
+                            .child(
+                                txt(TextStyle::BODY_SMALL, move || {
+                                    let d = display.get();
+                                    let ext_name = d
+                                        .external()
+                                        .map(|o| o.short_name())
+                                        .unwrap_or_else(|| "External".into());
+                                    let mode = d.effective_mode();
+                                    if !d.hdr {
+                                        format!("{ext_name} · Off (SDR)")
+                                    } else if mode == "bed" {
+                                        format!("{ext_name} · Applies when external is on")
+                                    } else if mode == "mirror" {
+                                        format!("{ext_name} · Inactive while mirroring")
+                                    } else if d.hdr_active() {
+                                        format!("{ext_name} · Active (PQ/BT.2020)")
+                                    } else {
+                                        format!("{ext_name} · Enabled")
+                                    }
+                                })
+                                .overflow_hidden()
+                                .dyn_style(|s| s.text_color(colors().on_surface_variant)),
+                            ),
+                    )
+                    .child(switch(hdr_on).mr(4.0)),
+            )
+        },
+    )
+    .enter(|s| s.opacity(0.0_f32).translate_y(-8.0_f32))
+    .exit(|s| s.opacity(0.0_f32))
+    .transition(emphasized(250));
+
+    let displays_card = section()
+        .child(subheading("Displays"))
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(2.0_f32)
+                .child(for_each(
+                    move || {
+                        display.with(|d| {
+                            d.outputs.iter().map(|o| o.name.clone()).collect::<Vec<_>>()
+                        })
+                    },
+                    |name| name.clone(),
+                    move |name| display_info_row(display, name),
+                )),
+        )
+        .child(show(
+            move || display.with(|d| d.outputs.is_empty()),
+            || {
+                static_txt(
+                    TextStyle::BODY_SMALL,
+                    "Waiting for compositor display info…",
+                )
+                .px(8.0_f32)
+                .pb(4.0_f32)
+                .dyn_style(|s| s.text_color(colors().on_surface_variant))
+            },
+        ))
+        .child(show(
+            move || display.with(|d| d.loaded && !d.has_external()),
+            || {
+                div()
+                    .px(8.0_f32)
+                    .pt(2.0_f32)
+                    .pb(4.0_f32)
+                    .child(
+                        TextStyle::BODY_SMALL
+                            .apply(div().child(
+                                "Connect an external monitor via USB-C or HDMI for multi-display modes",
+                            ))
+                            .dyn_style(|s| s.text_color(colors().on_surface_variant)),
+                    )
+            },
+        ));
+
+    div()
+        .flex()
+        .flex_col()
+        .gap(10.0_f32)
+        .child(header("Display", div()))
+        .child(mode_card)
+        .child(hdr_card)
+        .child(displays_card)
+}
+
+fn display_mode_row(
+    mode_id: &'static str,
+    title: &'static str,
+    symbol: &'static Symbol,
+    needs_external: bool,
+    display: Signal<crate::wm::DisplayState>,
+) -> Div {
+    let active = move || display.with(|d| d.effective_mode() == mode_id);
+    let enabled = move || !needs_external || display.with(|d| d.has_external());
+    let ink = Ink::new(move |c| c.on_surface, move || !enabled());
+    let row = div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(12.0_f32)
+        .min_h(52.0)
+        .px(8.0_f32)
+        .py(6.0_f32)
+        .rounded(18.0_f32)
+        .dyn_style(move |s| {
+            s.opacity(if enabled() { 1.0 } else { 0.42_f32 })
+                .cursor(if enabled() {
+                    CursorIcon::Pointer
+                } else {
+                    CursorIcon::Default
+                })
+        })
+        .on_click(move |_| {
+            if !enabled() || untrack(active) {
+                return;
+            }
+            if let Some((open_out, crate::panels::Panel::QuickSettings)) = crate::panels::current()
+            {
+                let open_internal = crate::wm::is_internal_output_name(&open_out);
+                if (mode_id == "desk" && open_internal) || (mode_id == "bed" && !open_internal) {
+                    crate::panels::close();
+                }
+            }
+            crate::wm::set_display(Some(mode_id.to_owned()), None);
+        })
+        .child(
+            div()
+                .size(36.0)
+                .rounded(18.0_f32)
+                .flex()
+                .items_center()
+                .justify_center()
+                .flex_none()
+                .transition_of(
+                    [Prop::Background, Prop::TextColor],
+                    Transition::ms(180).ease_out(),
+                )
+                .dyn_style(move |s| {
+                    let c = colors();
+                    if active() {
+                        s.bg(c.primary).text_color(c.on_primary)
+                    } else {
+                        s.bg(c.secondary_container)
+                            .text_color(c.on_secondary_container)
+                    }
+                })
+                .child(sized_icon(symbol, 18.0)),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_w(0.0)
+                .overflow_hidden()
+                .child(static_txt(TextStyle::TITLE_SMALL, title).overflow_hidden())
+                .child(
+                    txt(TextStyle::BODY_SMALL, move || {
+                        let d = display.get();
+                        let ext = d.external();
+                        let internal_name = d
+                            .internal()
+                            .map(|o| o.name.as_str())
+                            .unwrap_or("Built-in");
+                        match mode_id {
+                            "desk" => match ext {
+                                Some(ext) => format!("{} · Built-in off", ext.short_name()),
+                                None => "No external display connected".into(),
+                            },
+                            "bed" => match ext {
+                                Some(ext) => format!("{internal_name} · {} off", ext.name),
+                                None => format!("{internal_name} · Active"),
+                            },
+                            "extend" => {
+                                if ext.is_some() {
+                                    "Use both displays side by side".into()
+                                } else {
+                                    "No external display connected".into()
+                                }
+                            }
+                            _ => match ext {
+                                Some(ext) => format!("Show built-in screen on {}", ext.name),
+                                None => "No external display connected".into(),
+                            },
+                        }
+                    })
+                    .overflow_hidden()
+                    .dyn_style(|s| s.text_color(colors().on_surface_variant)),
+                ),
+        )
+        .child(div().child(show(active, || {
+            sym(icons::CHECK, 20.0, |c| c.primary).mr(8.0)
+        })));
+    ink.paint(ink.listen(row))
+}
+
+fn display_info_row(display: Signal<crate::wm::DisplayState>, name: String) -> Div {
+    let output = memo({
+        let name = name.clone();
+        move || display.with(|d| d.outputs.iter().find(|o| o.name == name).cloned())
+    });
+    let active = move || output.with(|o| o.as_ref().is_some_and(|o| o.state != "off"));
+    let internal = move || output.with(|o| o.as_ref().is_some_and(|o| o.internal));
+    div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(12.0_f32)
+        .min_h(48.0)
+        .px(8.0_f32)
+        .py(6.0_f32)
+        .rounded(16.0_f32)
+        .child(
+            div()
+                .size(36.0)
+                .rounded(18.0_f32)
+                .flex()
+                .items_center()
+                .justify_center()
+                .flex_none()
+                .transition_of(
+                    [Prop::Background, Prop::TextColor],
+                    Transition::ms(180).ease_out(),
+                )
+                .dyn_style(move |s| {
+                    let c = colors();
+                    if active() {
+                        s.bg(c.primary_container)
+                            .text_color(c.on_primary_container)
+                    } else {
+                        s.bg(c.surface_container_highest)
+                            .text_color(c.on_surface_variant)
+                    }
+                })
+                .child(dyn_view(move || {
+                    sized_icon(
+                        if internal() {
+                            icons::LAPTOP_MAC
+                        } else {
+                            icons::DESKTOP_WINDOWS
+                        },
+                        18.0,
+                    )
+                })),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_w(0.0)
+                .overflow_hidden()
+                .child(
+                    txt(TextStyle::TITLE_SMALL, move || {
+                        output.with(|o| o.as_ref().map_or_else(String::new, |o| o.display_title()))
+                    })
+                    .overflow_hidden(),
+                )
+                .child(
+                    txt(TextStyle::BODY_SMALL, move || {
+                        output.with(|o| {
+                            let Some(o) = o else {
+                                return String::new();
+                            };
+                            let mut parts = Vec::new();
+                            if let Some(res) = o.resolution_summary() {
+                                parts.push(res);
+                            }
+                            parts.push(match o.state.as_str() {
+                                "mirror" => "Mirrored".into(),
+                                "off" => "Off".into(),
+                                _ => "Active".into(),
+                            });
+                            if o.hdr_active {
+                                parts.push("HDR10".into());
+                            }
+                            parts.join(" · ")
+                        })
+                    })
+                    .overflow_hidden()
+                    .dyn_style(|s| s.text_color(colors().on_surface_variant)),
+                ),
         )
 }

@@ -28,6 +28,7 @@ pub enum Page {
     Wifi,
     Bluetooth,
     Sound,
+    Display,
     Settings,
 }
 
@@ -102,6 +103,7 @@ pub fn slider_style() -> SliderStyle {
 
 pub fn panel(output: Output) -> Div {
     let _ = output;
+    crate::wm::refresh_display();
     let page = signal(START.with(|s| s.replace(Page::Main)));
     PAGE.with(|p| p.set(Some(page)));
     // The pages lie over each other, so the panel takes the height of the one shown, going to that
@@ -161,6 +163,7 @@ pub fn panel(output: Output) -> Div {
                     56.0,
                 ))
                 .child(page_view(Page::Sound, crate::qs_pages::sound_page, 56.0))
+                .child(page_view(Page::Display, crate::qs_pages::display_page, 56.0))
                 .child(page_view(
                     Page::Settings,
                     crate::qs_settings::settings_page,
@@ -398,6 +401,22 @@ fn power_button(open: Signal<bool>) -> Div {
     )
 }
 
+#[derive(Clone, Copy)]
+enum TileMode {
+    Toggle,
+    Split(Page),
+    Navigate(Page),
+}
+
+impl TileMode {
+    fn details_page(self) -> Option<Page> {
+        match self {
+            Self::Toggle => None,
+            Self::Split(page) | Self::Navigate(page) => Some(page),
+        }
+    }
+}
+
 /// A toggle as a tile: it grows rounder and takes the primary color when on.
 fn tile(
     icon: impl Fn() -> &'static Symbol + 'static,
@@ -406,7 +425,7 @@ fn tile(
     on: impl Fn() -> bool + Copy + 'static,
     available: impl Fn() -> bool + Copy + 'static,
     click: impl Fn() + 'static,
-    details: Option<Page>,
+    mode: TileMode,
 ) -> Div {
     let round = follow(move || if on() { 1.0 } else { 0.0 }, fast_spatial());
     let pressed = signal(false);
@@ -439,8 +458,8 @@ fn tile(
                 .dyn_style(move |s| s.font_axis(b"FILL", if on() { 1.0 } else { 0.0 }))
                 .child(dyn_view(move || sized_icon(icon(), 18.0))),
         );
-    // With a page of its own, the tile opens it, and its icon is what turns it on and off.
-    let bubble = if details.is_some() {
+    // Split tiles (Wi-Fi, Bluetooth, Mic) toggle via their icon bubble and open a page from the body.
+    let bubble = if matches!(mode, TileMode::Split(_)) {
         let click = click.clone();
         pressable(
             bubble.on_click(move |e| {
@@ -468,10 +487,11 @@ fn tile(
             .on_active(move |a| pressed.set(a))
             .on_click({
                 let click = click.clone();
-                move |_| match details {
-                    Some(page) => go(page),
-                    None if available() => click(),
-                    None => {}
+                move |_| match mode {
+                    TileMode::Split(page) => go(page),
+                    TileMode::Navigate(page) if available() => go(page),
+                    TileMode::Toggle if available() => click(),
+                    TileMode::Navigate(_) | TileMode::Toggle => {}
                 }
             })
             .transition_of(
@@ -511,7 +531,7 @@ fn tile(
                             .dyn_style(move |s| s.opacity(0.8_f32)),
                     ),
             )
-            .children(details.map(|_| {
+            .children(mode.details_page().map(|_| {
                 sized_icon(icons::CHEVRON_RIGHT, 18.0)
                     .flex_none()
                     .dyn_style(|s| s.opacity(0.7_f32))
@@ -539,19 +559,7 @@ fn tiles() -> Div {
     };
     let row = || div().flex().flex_row().gap(8.0_f32);
     let dark = move || crate::theme::is_dark();
-    let display = signal(crate::wm::DisplayState {
-        mode: "desk".into(),
-        hdr: true,
-        external_name: None,
-        hdr_supported: false,
-    });
-    crate::wm::query_display(move |res| {
-        if let Some(s) = res
-            && display.is_alive()
-        {
-            display.set(s);
-        }
-    });
+    let display = crate::wm::display_state();
     div()
         .flex()
         .flex_col()
@@ -574,7 +582,7 @@ fn tiles() -> Div {
                     move || net.wifi_enabled(),
                     move || net.available(),
                     move || drop(net.set_wifi_enabled(!net.wifi_enabled())),
-                    Some(Page::Wifi),
+                    TileMode::Split(Page::Wifi),
                 ))
                 .child(tile(
                     move || {
@@ -607,7 +615,7 @@ fn tiles() -> Div {
                         let on = bt.adapter().is_some_and(|a| a.powered);
                         drop(bt.set_powered(!on));
                     },
-                    Some(Page::Bluetooth),
+                    TileMode::Split(Page::Bluetooth),
                 )),
         )
         .child(
@@ -637,7 +645,7 @@ fn tiles() -> Div {
                             }
                         })
                     },
-                    None,
+                    TileMode::Toggle,
                 ))
                 .child(tile(
                     move || {
@@ -656,7 +664,7 @@ fn tiles() -> Div {
                             s.set_do_not_disturb(!s.do_not_disturb());
                         }
                     },
-                    None,
+                    TileMode::Toggle,
                 )),
         )
         .child(
@@ -678,7 +686,7 @@ fn tiles() -> Div {
                             drop(p.set_active(next));
                         }
                     },
-                    None,
+                    TileMode::Toggle,
                 ))
                 .child(tile(
                     move || {
@@ -701,78 +709,52 @@ fn tiles() -> Div {
                             drop(s.set_muted(!s.muted));
                         }
                     },
-                    Some(Page::Sound),
+                    TileMode::Split(Page::Sound),
                 )),
         )
         .child(
-            settle_in(4, row())
-                .child(tile(
-                    || icons::BRIGHTNESS_6,
-                    "HDR10",
-                    move || {
-                        let d = display.get();
-                        if !d.hdr_supported {
-                            "SDR only".into()
-                        } else {
-                            let name = d.external_name.as_deref().unwrap_or("Ext");
-                            format!("{name} · {}", if d.hdr { "On" } else { "Off" })
+            settle_in(4, row()).child(tile(
+                move || {
+                    let d = display.get();
+                    if !d.has_external() {
+                        icons::LAPTOP_MAC
+                    } else {
+                        match d.effective_mode() {
+                            "desk" => icons::DESKTOP_WINDOWS,
+                            "extend" => icons::DEVICES,
+                            "mirror" => icons::CAST_CONNECTED,
+                            _ => icons::LAPTOP_MAC,
                         }
-                    },
-                    move || {
-                        let d = display.get();
-                        d.hdr_supported && d.hdr
-                    },
-                    move || display.get().hdr_supported,
-                    move || {
-                        let next = !display.with(|d| d.hdr);
-                        crate::wm::set_display(None, Some(next), move |res| {
-                            if let Some(s) = res
-                                && display.is_alive()
-                            {
-                                display.set(s);
-                            }
-                        });
-                    },
-                    None,
-                ))
-                .child(tile(
-                    || icons::DESKTOP_WINDOWS,
-                    "Display",
-                    move || {
-                        let d = display.get();
-                        if d.external_name.is_none() {
-                            "Laptop only".into()
+                    }
+                },
+                "Display",
+                move || {
+                    let d = display.get();
+                    let Some(ext) = d.external() else {
+                        return if d.loaded {
+                            "Built-in only · No external display".into()
                         } else {
-                            match d.mode.as_str() {
-                                "desk" => "Desk only".into(),
-                                "bed" => "Bed only".into(),
-                                "mirror" => "Mirror".into(),
-                                _ => "Extend".into(),
-                            }
-                        }
-                    },
-                    move || {
-                        let d = display.get();
-                        d.external_name.is_some() && d.mode != "bed"
-                    },
-                    move || display.get().external_name.is_some(),
-                    move || {
-                        let cur = display.with(|d| d.mode.clone());
-                        let next = match cur.as_str() {
-                            "extend" => "desk",
-                            "desk" => "bed",
-                            _ => "extend",
+                            "Built-in only".into()
                         };
-                        crate::wm::set_display(Some(next.to_owned()), None, move |res| {
-                            if let Some(s) = res
-                                && display.is_alive()
-                            {
-                                display.set(s);
-                            }
-                        });
-                    },
-                    None,
-                )),
+                    };
+                    let ext_name = ext.short_name();
+                    let hdr_suffix = if d.hdr_supported() && d.hdr {
+                        " · HDR10"
+                    } else {
+                        ""
+                    };
+                    match d.effective_mode() {
+                        "desk" => format!("External only · {ext_name}{hdr_suffix}"),
+                        "extend" => format!("Extend · {ext_name} + Built-in{hdr_suffix}"),
+                        "mirror" => format!("Mirror · {ext_name}"),
+                        _ => format!("Built-in only · {ext_name} off"),
+                    }
+                },
+                move || display.with(|d| d.has_external() && d.effective_mode() != "bed"),
+                || true,
+                || {},
+                TileMode::Navigate(Page::Display),
+            )),
         )
 }
 
