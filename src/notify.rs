@@ -128,8 +128,12 @@ pub fn card(n: Notification, popup: bool) -> Div {
         let n = n.clone();
         actions = actions.child(
             styled_button(label, ButtonStyle::tonal().size(ButtonSize::ExtraSmall)).on_click(
-                move |_| {
+                move |e| {
+                    e.stop_propagation();
                     n.invoke(&key);
+                    if !popup {
+                        crate::panels::close();
+                    }
                 },
             ),
         );
@@ -153,6 +157,9 @@ pub fn card(n: Notification, popup: bool) -> Div {
         .on_click(move |_| {
             if has_default {
                 default.invoke("default");
+                if !popup {
+                    crate::panels::close();
+                }
             }
         })
         .dyn_style(move |s| {
