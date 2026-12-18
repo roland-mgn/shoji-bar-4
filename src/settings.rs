@@ -230,6 +230,9 @@ pub struct Settings {
     pub bar_position: BarPosition,
     pub clock_24h: bool,
     pub clock_seconds: bool,
+    /// Whether scroll bars are drawn, in the shell and in GTK and Qt apps; what they are on still
+    /// scrolls with the wheel and touch when they aren't.
+    pub show_scrollbars: bool,
     /// When light mode starts and ends in [`ThemeMode::Auto`], in minutes after midnight. The end
     /// may come before the start, for light through the night.
     pub light_start: u16,
@@ -262,6 +265,7 @@ impl Default for Settings {
             bar_position: BarPosition::Top,
             clock_24h: true,
             clock_seconds: false,
+            show_scrollbars: true,
             light_start: LIGHT_START_DEFAULT,
             light_end: LIGHT_END_DEFAULT,
             avatar: None,
@@ -311,6 +315,7 @@ impl Settings {
             "bar_position": self.bar_position.name(),
             "clock_24h": self.clock_24h,
             "clock_seconds": self.clock_seconds,
+            "show_scrollbars": self.show_scrollbars,
             "light_start": hhmm(self.light_start),
             "light_end": hhmm(self.light_end),
             "avatar": self.avatar.as_ref().map(|p| p.to_string_lossy().into_owned()),
@@ -369,6 +374,9 @@ impl Settings {
         }
         if let Some(b) = bool_of("clock_seconds") {
             s.clock_seconds = b;
+        }
+        if let Some(b) = bool_of("show_scrollbars") {
+            s.show_scrollbars = b;
         }
         if let Some(m) = str_of("light_start").and_then(from_hhmm) {
             s.light_start = m;

@@ -28,6 +28,7 @@ mod preview;
 mod settings;
 mod shell_layer;
 mod source_picker;
+mod system_scrollbars;
 mod theme;
 mod ui;
 mod user;
@@ -63,6 +64,7 @@ fn main() {
             ipc::serve();
             theme::install();
             wm::share_theme();
+            system_scrollbars::install();
             shell_layer::open_popups(shell_layer::Wayland);
             osd::install();
             lock::install();

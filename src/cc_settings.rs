@@ -1,5 +1,5 @@
 //! The settings of the shell, a page of the Control Center behind its gear: who is here and their
-//! picture, the colors, and the clock.
+//! picture, the colors, the clock, and the scroll bars.
 
 use crate::cc_pages::header;
 use crate::control_center::{Page, open_at, section};
@@ -23,6 +23,7 @@ pub fn settings_page() -> Div {
         .child(settle_in(2, style_section()))
         .child(settle_in(3, bar_section()))
         .child(settle_in(4, clock_section()))
+        .child(settle_in(5, scrolling_section()))
 }
 
 /// The heading of a section: an icon and its name.
@@ -125,17 +126,34 @@ fn bar_section() -> Div {
         ))
 }
 
+/// A setting that is on or off: its name, and its switch.
+fn switch_row(label: &'static str, on: Binding<bool>) -> Div {
+    div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .px(4.0_f32)
+        .child(static_txt(TextStyle::BODY_MEDIUM, label).flex_1())
+        .child(switch(on))
+}
+
+/// Whether scroll bars are drawn, in the shell and in the GTK and Qt apps (see
+/// [`crate::system_scrollbars`]).
+fn scrolling_section() -> Div {
+    section()
+        .child(heading(icons::SWIPE_VERTICAL, "Scrolling"))
+        .child(switch_row(
+            "Show scroll bars in all apps",
+            Binding::new(
+                || settings().with(|s| s.show_scrollbars),
+                |on| settings().update(|s| s.show_scrollbars = on),
+            ),
+        ))
+}
+
 /// How the clock in the bar reads.
 fn clock_section() -> Div {
-    let row = |label: &'static str, on: Binding<bool>| {
-        div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .px(4.0_f32)
-            .child(static_txt(TextStyle::BODY_MEDIUM, label).flex_1())
-            .child(switch(on))
-    };
+    let row = switch_row;
     section()
         .child(heading(icons::SCHEDULE, "Clock"))
         .child(row(

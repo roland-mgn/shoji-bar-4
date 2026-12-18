@@ -274,7 +274,15 @@ pub(crate) fn surface_at(
             }
         }));
     // Where it is follows the bar, without what is in it being built again.
-    let mut root = root.dyn_style(move |s| place_panel(s, panel, placement.get()));
+    // The scroll bars' color is inherited, so hiding them here hides them in all of the panel.
+    let mut root = root.dyn_style(move |s| {
+        let s = place_panel(s, panel, placement.get());
+        if crate::settings::settings().with(|s| s.show_scrollbars) {
+            s
+        } else {
+            s.scrollbar_color(Color::TRANSPARENT)
+        }
+    });
     if panel.anchored() {
         // It is put by the island it was opened from, which has just gone with the bar.
         let first = Cell::new(true);
