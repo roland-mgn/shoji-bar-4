@@ -1,13 +1,16 @@
 //! The launcher: a search field and the apps as a grid that rearranges itself as you type. Arrows
 //! move the choice, Enter starts it, Escape closes.
 
-use crate::appinfo::app_icon;
+use crate::appinfo::{app_icon, bare};
+use crate::menu::{CrystalMenuItem, CrystalMenuStyle, crystal_item, crystal_menu_at};
 use crate::panels::close;
+use crate::settings::settings;
 use crate::theme::{
     TextStyle, colors, frosted_border, frosted_card_bg, frosted_panel_bg, frosted_panel_shadows,
     frosted_subcard_bg,
 };
 use crate::ui::*;
+use anti_webui::core::geometry::RectI;
 use anti_webui::prelude::*;
 use anti_webui::shell::prelude::*;
 use anti_webui_md3e::icons;
@@ -24,6 +27,8 @@ pub fn panel(output: Output) -> Div {
     let _ = output;
     let query = signal(String::new());
     let picked = signal(0usize);
+    let menu_target = signal(None::<String>);
+    let menu_at = signal(None::<RectI>);
     let all = apps();
     let results = memo(move || {
         all.search(&query.get())
@@ -131,7 +136,7 @@ pub fn panel(output: Output) -> Div {
                                 let id = id.clone();
                                 move || results.with(|r| r.iter().position(|x| *x == id))
                             });
-                            cell(id, index, picked, launch)
+                            cell(id, index, picked, menu_target, menu_at, launch)
                         },
                     )
                     .enter(|s| s.opacity(0.0_f32).scale(0.5_f32))
@@ -160,6 +165,52 @@ pub fn panel(output: Output) -> Div {
                     },
                 )),
         )
+        .child(crystal_menu_at(
+            menu_at,
+            move || {
+                menu_target
+                    .get_untracked()
+                    .map(|id| app_menu_groups(&id))
+                    .unwrap_or_default()
+            },
+            CrystalMenuStyle::new()
+                .placement(Placement::BelowStart)
+                .gap(0)
+                .modal(),
+        ))
+}
+
+fn app_menu_groups(app_id: &str) -> Vec<Vec<CrystalMenuItem>> {
+    let Some(app) = apps().get(app_id) else {
+        return Vec::new();
+    };
+    let open_id = app.id.clone();
+    let mut first = vec![crystal_item("Open").icon(icons::LAUNCH).on_click(move || {
+        if let Some(a) = apps().get(&open_id) {
+            a.launch();
+        }
+        close();
+    })];
+    for action in app.actions.clone() {
+        first.push(crystal_item(action.name.clone()).on_click(move || {
+            action.launch();
+            close();
+        }));
+    }
+    let pin_id = bare(&app.id).to_owned();
+    let pinned = settings().with(|s| s.pinned.iter().any(|p| bare(p) == pin_id));
+    let pin_item = if pinned {
+        crystal_item("Unpin").icon(icons::PUSH_PIN).on_click(move || {
+            settings().update(|s| s.pinned.retain(|p| bare(p) != pin_id));
+        })
+    } else {
+        crystal_item("Pin to dock")
+            .icon(icons::PUSH_PIN)
+            .on_click(move || {
+                settings().update(|s| s.pinned.push(pin_id.clone()));
+            })
+    };
+    vec![first, vec![pin_item]]
 }
 
 /// An app: its icon over its name. The chosen one sits on a round tile; the icon hops when the
@@ -168,6 +219,8 @@ fn cell(
     id: String,
     index: Memo<Option<usize>>,
     picked: Signal<usize>,
+    menu_target: Signal<Option<String>>,
+    menu_at: Signal<Option<RectI>>,
     launch: impl Fn(&str) + Copy + 'static,
 ) -> Div {
     let app = apps().get(&id);
@@ -192,6 +245,7 @@ fn cell(
         shown.spring_to(1.0, fast_spatial())
     });
     let launch_id = id.clone();
+    let menu_key = id.clone();
     div()
         .w(CELL_W)
         .h(CELL_H)
@@ -205,6 +259,18 @@ fn cell(
         })
         .on_active(move |a| pressed.set(a))
         .on_click(move |_| launch(&launch_id))
+        .on_pointer_down(move |e| {
+            if e.button == Some(PointerButton::Secondary) {
+                e.stop_propagation();
+                menu_target.set(Some(menu_key.clone()));
+                menu_at.set(Some(RectI::new(
+                    e.position.x as i32,
+                    e.position.y as i32,
+                    1,
+                    1,
+                )));
+            }
+        })
         .child(
             div()
                 .size_full()

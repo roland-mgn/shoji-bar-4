@@ -8,7 +8,7 @@
 //! A config that doesn't know `theme.set` leaves it unanswered.
 
 use crate::settings::settings;
-use crate::theme::{current_seed, hex_of, is_dark, scheme_for};
+use crate::theme::{hex_of, is_dark, scheme_for};
 use anti_webui::prelude::*;
 use anti_webui_md3e::ColorScheme;
 use std::cell::Cell;
@@ -66,8 +66,9 @@ pub fn share_theme() {
 
     effect(move || {
         let s = settings().get();
-        let scheme = scheme_for(current_seed(&s), s.palette, is_dark());
-        let message = theme_message(&scheme, is_dark());
+        // The settings, not the picker's draft: ShojiWM and the apps change once it is let go.
+        let scheme = scheme_for(&s.seeds(), is_dark());
+        let message = theme_message(&scheme, is_dark(), s.accent, s.tint);
         STATE.lock().unwrap().latest = Some(message);
         CHANGED.notify_all();
     });
@@ -80,7 +81,7 @@ pub fn share_theme() {
     });
 }
 
-fn theme_message(c: &ColorScheme, dark: bool) -> String {
+fn theme_message(c: &ColorScheme, dark: bool, accent: f32, tint: f32) -> String {
     let roles = [
         ("primary", c.primary),
         ("onPrimary", c.on_primary),
@@ -115,6 +116,9 @@ fn theme_message(c: &ColorScheme, dark: bool) -> String {
     ];
     let mut params = serde_json::Map::new();
     params.insert("dark".into(), dark.into());
+    // How much color goes into the glass and how solid it is; 0.5 and 0.42 are the looks of before.
+    params.insert("accent".into(), (((accent * 100.0).round() / 100.0) as f64).into());
+    params.insert("tint".into(), (((tint * 100.0).round() / 100.0) as f64).into());
     for (name, color) in roles {
         params.insert(name.into(), format!("#{:06x}", hex_of(color)).into());
     }

@@ -35,52 +35,127 @@ impl ThemeMode {
     }
 }
 
-/// How colorful the scheme made from the seed is.
+/// How the other colors of the picker follow the first one round the hue wheel.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Palette {
-    TonalSpot,
-    Vibrant,
-    Expressive,
-    Fidelity,
-    Neutral,
-    Monochrome,
+pub enum Harmony {
+    Complementary,
+    Analogous,
+    Split,
+    Triadic,
 }
 
-impl Palette {
-    pub const ALL: [Palette; 6] = [
-        Self::TonalSpot,
-        Self::Vibrant,
-        Self::Expressive,
-        Self::Fidelity,
-        Self::Neutral,
-        Self::Monochrome,
+impl Harmony {
+    pub const ALL: [Harmony; 4] = [
+        Self::Complementary,
+        Self::Analogous,
+        Self::Split,
+        Self::Triadic,
     ];
 
     pub fn name(self) -> &'static str {
         match self {
-            Self::TonalSpot => "tonal-spot",
-            Self::Vibrant => "vibrant",
-            Self::Expressive => "expressive",
-            Self::Fidelity => "fidelity",
-            Self::Neutral => "neutral",
-            Self::Monochrome => "monochrome",
+            Self::Complementary => "complementary",
+            Self::Analogous => "analogous",
+            Self::Split => "split",
+            Self::Triadic => "triadic",
         }
     }
 
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::TonalSpot => "Tonal",
-            Self::Vibrant => "Vibrant",
-            Self::Expressive => "Expressive",
-            Self::Fidelity => "Fidelity",
-            Self::Neutral => "Neutral",
-            Self::Monochrome => "Mono",
-        }
-    }
 
     fn from_name(name: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|p| p.name() == name)
+        Self::ALL.into_iter().find(|h| h.name() == name)
     }
+
+    /// The harmonies that make sense for `count` colors: complementary needs exactly two.
+    pub fn available(count: u8) -> &'static [Harmony] {
+        match count {
+            0 | 1 => &[],
+            2 => &Self::ALL,
+            _ => &[Self::Split, Self::Analogous, Self::Triadic],
+        }
+    }
+
+    /// The next harmony for `count` colors, round again after the last.
+    pub fn next(self, count: u8) -> Self {
+        let list = Self::available(count);
+        match list.iter().position(|h| *h == self) {
+            Some(i) => list[(i + 1) % list.len()],
+            None => list.first().copied().unwrap_or(self),
+        }
+    }
+
+    /// The same harmony if `count` colors allow it, else the first one that does.
+    pub fn fit(self, count: u8) -> Self {
+        let list = Self::available(count);
+        if list.is_empty() || list.contains(&self) {
+            self
+        } else {
+            list[0]
+        }
+    }
+
+    /// Degrees added to the first color's hue for the second and third colors.
+    pub fn offsets(self, count: u8) -> &'static [f32] {
+        match (count, self) {
+            (0 | 1, _) => &[],
+            (2, Self::Complementary) => &[180.0],
+            (2, Self::Analogous) => &[310.0],
+            (2, Self::Split) => &[150.0],
+            (2, Self::Triadic) => &[120.0],
+            (_, Self::Analogous) => &[50.0, 310.0],
+            (_, Self::Triadic) => &[120.0, 240.0],
+            (_, _) => &[150.0, 210.0],
+        }
+    }
+}
+
+/// The glass: how much of the color goes into it, and how solid it is.
+pub const ACCENT_DEFAULT: f32 = 0.5;
+/// Tint: how light or dark the ice is, from clear slate glass (0) through the look of before
+/// ([`TINT_DEFAULT`]) to near-black ice in dark mode and near-white ice in light mode (1). It
+/// changes the color of the glass, never how see-through it is: more opaque surfaces would leave
+/// the crystal shaders' band and turn into plain blur.
+pub const TINT_DEFAULT: f32 = 0.4;
+
+/// The fixed brightness the picker's colors are made at: only hue and saturation are chosen.
+pub const SEED_VALUE: f32 = 0.72;
+
+/// `0xRRGGBB` from hue (degrees), saturation and value (0..1).
+pub fn hsv_hex(hue: f32, sat: f32, value: f32) -> u32 {
+    let h = hue.rem_euclid(360.0) / 60.0;
+    let c = value * sat;
+    let x = c * (1.0 - (h % 2.0 - 1.0).abs());
+    let (r, g, b) = match h as u32 {
+        0 => (c, x, 0.0),
+        1 => (x, c, 0.0),
+        2 => (0.0, c, x),
+        3 => (0.0, x, c),
+        4 => (x, 0.0, c),
+        _ => (c, 0.0, x),
+    };
+    let m = value - c;
+    let byte = |v: f32| (((v + m).clamp(0.0, 1.0)) * 255.0).round() as u32;
+    (byte(r) << 16) | (byte(g) << 8) | byte(b)
+}
+
+/// Hue (degrees) and saturation of `0xRRGGBB`.
+pub fn hex_hue_sat(hex: u32) -> (f32, f32) {
+    let r = ((hex >> 16) & 0xff) as f32 / 255.0;
+    let g = ((hex >> 8) & 0xff) as f32 / 255.0;
+    let b = (hex & 0xff) as f32 / 255.0;
+    let max = r.max(g).max(b);
+    let d = max - r.min(g).min(b);
+    let sat = if max > 0.0 { d / max } else { 0.0 };
+    let hue = if d == 0.0 {
+        0.0
+    } else if max == r {
+        60.0 * ((g - b) / d).rem_euclid(6.0)
+    } else if max == g {
+        60.0 * ((b - r) / d + 2.0)
+    } else {
+        60.0 * ((r - g) / d + 4.0)
+    };
+    (hue, sat)
 }
 
 /// Where the bar sits on each output.
@@ -122,11 +197,17 @@ impl BarPosition {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Settings {
     pub mode: ThemeMode,
-    /// The color the scheme is made from, as `0xRRGGBB`.
-    pub seed: u32,
-    /// Takes the seed from the wallpaper instead.
-    pub seed_from_wallpaper: bool,
-    pub palette: Palette,
+    /// The first color of the picker: its hue in degrees and its saturation (0..1).
+    pub hue: f32,
+    pub sat: f32,
+    /// How many colors the picker has, 1 to 3: the scheme's primary, secondary and tertiary.
+    pub color_count: u8,
+    /// How the second and third colors follow the first.
+    pub harmony: Harmony,
+    /// How much of the color goes into the glass (0..1).
+    pub accent: f32,
+    /// How light or dark the ice is (0..1), see [`TINT_DEFAULT`].
+    pub tint: f32,
     pub wallpaper: Option<PathBuf>,
     /// The desktop entry ids of the apps the dock always shows, in order.
     pub pinned: Vec<String>,
@@ -141,9 +222,12 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             mode: ThemeMode::Dark,
-            seed: 0x6750a4,
-            seed_from_wallpaper: false,
-            palette: Palette::TonalSpot,
+            hue: 265.0,
+            sat: 0.6,
+            color_count: 1,
+            harmony: Harmony::Complementary,
+            accent: ACCENT_DEFAULT,
+            tint: TINT_DEFAULT,
             wallpaper: None,
             pinned: [
                 "org.kde.dolphin",
@@ -164,12 +248,30 @@ impl Default for Settings {
 }
 
 impl Settings {
+    /// The first color, as `0xRRGGBB`.
+    pub fn seed(&self) -> u32 {
+        hsv_hex(self.hue, self.sat, SEED_VALUE)
+    }
+
+    /// Every color of the picker, the first one first, as `0xRRGGBB`.
+    pub fn seeds(&self) -> Vec<u32> {
+        let mut seeds = vec![self.seed()];
+        for offset in self.harmony.offsets(self.color_count) {
+            seeds.push(hsv_hex(self.hue + offset, self.sat, SEED_VALUE));
+        }
+        seeds
+    }
+
     fn to_json(&self) -> Value {
         json!({
             "mode": self.mode.name(),
-            "seed": format!("#{:06x}", self.seed),
-            "seed_from_wallpaper": self.seed_from_wallpaper,
-            "palette": self.palette.name(),
+            "seed": format!("#{:06x}", self.seed()),
+            "hue": self.hue,
+            "sat": self.sat,
+            "color_count": self.color_count,
+            "harmony": self.harmony.name(),
+            "accent": self.accent,
+            "tint": self.tint,
             "wallpaper": self.wallpaper.as_ref().map(|p| p.to_string_lossy().into_owned()),
             "pinned": self.pinned,
             "bar_position": self.bar_position.name(),
@@ -187,16 +289,33 @@ impl Settings {
         if let Some(m) = str_of("mode").and_then(ThemeMode::from_name) {
             s.mode = m;
         }
-        if let Some(seed) =
-            str_of("seed").and_then(|h| u32::from_str_radix(h.trim_start_matches('#'), 16).ok())
-        {
-            s.seed = seed & 0xffffff;
+        let f32_of = |k: &str| v.get(k).and_then(Value::as_f64).map(|x| x as f32);
+        match (f32_of("hue"), f32_of("sat")) {
+            (Some(h), Some(sat)) => {
+                s.hue = h.rem_euclid(360.0);
+                s.sat = sat.clamp(0.0, 1.0);
+            }
+            // A file from before the picker keeps its color.
+            _ => {
+                if let Some(seed) = str_of("seed")
+                    .and_then(|h| u32::from_str_radix(h.trim_start_matches('#'), 16).ok())
+                {
+                    (s.hue, s.sat) = hex_hue_sat(seed & 0xffffff);
+                }
+            }
         }
-        if let Some(b) = bool_of("seed_from_wallpaper") {
-            s.seed_from_wallpaper = b;
+        if let Some(n) = v.get("color_count").and_then(Value::as_u64) {
+            s.color_count = n.clamp(1, 3) as u8;
         }
-        if let Some(p) = str_of("palette").and_then(Palette::from_name) {
-            s.palette = p;
+        if let Some(h) = str_of("harmony").and_then(Harmony::from_name) {
+            s.harmony = h;
+        }
+        s.harmony = s.harmony.fit(s.color_count);
+        if let Some(a) = f32_of("accent") {
+            s.accent = a.clamp(0.0, 1.0);
+        }
+        if let Some(t) = f32_of("tint") {
+            s.tint = t.clamp(0.0, 1.0);
         }
         s.wallpaper = str_of("wallpaper").map(PathBuf::from);
         s.avatar = str_of("avatar").map(PathBuf::from);

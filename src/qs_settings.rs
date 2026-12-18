@@ -3,16 +3,15 @@
 
 use crate::qs_pages::header;
 use crate::quick_settings::{Page, open_at, section};
-use crate::settings::{BarPosition, Palette, ThemeMode, settings};
-use crate::theme::{SEEDS, TextStyle, colors, scheme_for, wallpaper_seed};
+use crate::settings::{BarPosition, settings};
+use crate::theme::{TextStyle, colors};
 use crate::ui::*;
 use anti_webui::prelude::*;
 use anti_webui_md3e::components::{
-    ButtonSize, ButtonStyle, MaterialShape, ShapeStyle, connected_button_group, filter_chip,
-    sized_icon, styled_button, styled_shape, switch,
+    ButtonSize, ButtonStyle, connected_button_group, styled_button, switch,
 };
 use anti_webui_md3e::icons;
-use anti_webui_md3e::motion::{default_effects, fast_spatial};
+use anti_webui_md3e::motion::fast_spatial;
 
 pub fn settings_page() -> Div {
     div()
@@ -155,57 +154,15 @@ fn clock_section() -> Div {
         ))
 }
 
-/// The colors: seeds to choose from, how colorful a scheme is made from them, and light or dark.
+/// The colors: the wallpaper, then the color picker (hues, accent, tint, light or dark).
 fn style_section() -> Div {
-    let mut swatches = div().flex().flex_row().justify_between();
-    for (seed, name) in SEEDS {
-        swatches = swatches.child(swatch(Some(seed), name));
-    }
-    let from_wallpaper = show(|| wallpaper_seed().is_some(), || swatch(None, "Wallpaper"));
-    let chip = |p: Palette| {
-        filter_chip(
-            p.label(),
-            Binding::new(
-                move || settings().with(|s| s.palette == p),
-                move |on| {
-                    if on {
-                        settings().update(|s| s.palette = p)
-                    }
-                },
-            ),
-        )
-    };
-    let mut chips_a = div().flex().flex_row().gap(6.0_f32);
-    let mut chips_b = div().flex().flex_row().gap(6.0_f32);
-    for (i, p) in Palette::ALL.into_iter().enumerate() {
-        if i < 3 {
-            chips_a = chips_a.child(chip(p));
-        } else {
-            chips_b = chips_b.child(chip(p));
-        }
-    }
-    let modes = [ThemeMode::Light, ThemeMode::Auto, ThemeMode::Dark];
     section()
         .child(heading(icons::PALETTE, "Style & color"))
         .child(wallpapers())
-        .child(swatches.child(from_wallpaper))
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .gap(6.0_f32)
-                .child(chips_a)
-                .child(chips_b),
-        )
-        .child(connected_button_group(
-            ["Light", "Auto", "Dark"],
-            ButtonStyle::tonal(),
-            move |i| settings().with(|s| s.mode == modes[i]),
-            move |i| settings().update(|s| s.mode = modes[i]),
-        ))
+        .child(crate::color_picker::color_picker())
 }
 
-/// The pictures to choose a wallpaper from. Choosing one takes the colors from it too.
+/// The pictures to choose a wallpaper from. The colors stay as the picker has them.
 fn wallpapers() -> Div {
     let pictures = crate::wallpaper::pictures();
     let mut row = div().flex().flex_row().gap(8.0_f32).pb(4.0_f32).overflow_x_scroll();
@@ -230,10 +187,7 @@ fn wallpapers() -> Div {
                 .on_hover(move |h| hovered.set(h))
                 .on_click(move |_| {
                     let path = picked.clone();
-                    settings().update(move |s| {
-                        s.wallpaper = Some(path);
-                        s.seed_from_wallpaper = true;
-                    })
+                    settings().update(move |s| s.wallpaper = Some(path))
                 })
                 .dyn_style(move |s| s.scale(1.0 + 0.05 * lift.get()))
                 .child(
@@ -258,117 +212,4 @@ fn wallpapers() -> Div {
         );
     }
     row
-}
-
-/// A seed as a circle of its primary color with its two other accents in the middle; the chosen
-/// one blooms into a cookie and shows a check. `None` is the wallpaper's.
-fn swatch(seed: Option<u32>, name: &'static str) -> Div {
-    let chosen = memo(move || {
-        settings().with(|s| match seed {
-            Some(seed) => !s.seed_from_wallpaper && s.seed == seed,
-            None => s.seed_from_wallpaper,
-        })
-    });
-    let hovered = signal(false);
-    let lift = follow(
-        move || if hovered.get() { 1.0 } else { 0.0 },
-        fast_spatial(),
-    );
-    let scheme = memo(move || {
-        let s = settings().get();
-        let seed = seed.or_else(wallpaper_seed).unwrap_or(s.seed);
-        scheme_for(seed, s.palette, crate::theme::is_dark())
-    });
-    let check = follow(
-        move || if chosen.get() { 1.0 } else { 0.0 },
-        default_effects(),
-    );
-    div()
-        .size(30.0)
-        .relative()
-        .flex_none()
-        .on_hover(move |h| hovered.set(h))
-        .on_click(move |_| {
-            settings().update(|s| match seed {
-                Some(seed) => {
-                    s.seed = seed;
-                    s.seed_from_wallpaper = false;
-                }
-                None => s.seed_from_wallpaper = true,
-            })
-        })
-        .access(move |a| a.label(name))
-        .dyn_style(move |s| s.scale(1.0 + 0.1 * lift.get()))
-        .child(
-            styled_shape(
-                move || {
-                    if chosen.get() {
-                        MaterialShape::Cookie9Sided
-                    } else {
-                        MaterialShape::Circle
-                    }
-                },
-                ShapeStyle::new()
-                    .color(move |_| scheme.get().primary)
-                    .spring(fast_spatial())
-                    .rotation(move || if chosen.get() { 40.0 } else { 0.0 }),
-            )
-            .absolute()
-            .inset(0.0)
-            .size_full(),
-        )
-        .child(
-            div()
-                .absolute()
-                .inset(0.0)
-                .flex()
-                .items_center()
-                .justify_center()
-                .pointer_events_none()
-                .child(
-                    div()
-                        .size(14.0)
-                        .rounded(7.0_f32)
-                        .overflow_hidden()
-                        .flex()
-                        .flex_row()
-                        .dyn_style(move |s| {
-                            s.opacity(1.0 - check.get()).scale(1.0 - 0.5 * check.get())
-                        })
-                        .child(
-                            div()
-                                .w(7.0)
-                                .h_full()
-                                .dyn_style(move |s| s.bg(scheme.get().secondary_container)),
-                        )
-                        .child(
-                            div()
-                                .w(7.0)
-                                .h_full()
-                                .dyn_style(move |s| s.bg(scheme.get().tertiary)),
-                        ),
-                )
-                .child(
-                    div()
-                        .absolute()
-                        .inset(0.0)
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .dyn_style(move |s| {
-                            let t = check.get();
-                            s.text_color(scheme.get().on_primary)
-                                .opacity(t)
-                                .scale(0.4 + 0.6 * t)
-                        })
-                        .child(sized_icon(
-                            if seed.is_some() {
-                                icons::CHECK
-                            } else {
-                                icons::WALLPAPER
-                            },
-                            16.0,
-                        )),
-                ),
-        )
 }

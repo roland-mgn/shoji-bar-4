@@ -14,8 +14,8 @@ use anti_webui::core::geometry::RectI;
 use anti_webui::prelude::*;
 use anti_webui::shell::Toplevel;
 use anti_webui::shell::prelude::*;
-use anti_webui_md3e::components::{MenuItem, MenuStyle, menu_item, styled_menu};
 use anti_webui_md3e::icons;
+use crate::menu::{CrystalMenuItem, CrystalMenuStyle, crystal_item, crystal_menu_fn};
 use anti_webui_md3e::motion::{default_spatial, fast_spatial};
 use std::time::{Duration, Instant};
 
@@ -476,11 +476,11 @@ fn item(
                         }),
                 ),
         )
-        .child(styled_menu(
+        .child(crystal_menu_fn(
             move || menu_open.get().as_deref() == Some(shown_key.as_str()),
             move || menu_open.set(None),
-            groups(),
-            MenuStyle::new().placement(Placement::AboveCenter),
+            groups,
+            CrystalMenuStyle::new().placement(Placement::AboveCenter),
         ))
 }
 
@@ -488,13 +488,13 @@ fn menu_groups(
     entry: Option<Entry>,
     windows: Vec<Toplevel>,
     launching: Signal<Option<Instant>>,
-) -> Vec<Vec<MenuItem>> {
+) -> Vec<Vec<CrystalMenuItem>> {
     let Some(entry) = entry else {
         return Vec::new();
     };
     let mut groups = Vec::new();
     if let Some(app) = entry.app.clone() {
-        let mut first = vec![menu_item("New window").icon(icons::ADD).on_click({
+        let mut first = vec![crystal_item("New window").icon(icons::ADD).on_click({
             let app = app.clone();
             move || {
                 launching.set(Some(Instant::now()));
@@ -503,18 +503,18 @@ fn menu_groups(
             }
         })];
         for action in app.actions.clone() {
-            first.push(menu_item(action.name.clone()).on_click(move || {
+            first.push(crystal_item(action.name.clone()).on_click(move || {
                 action.launch();
             }));
         }
         groups.push(first);
         let id = bare(&app.id).to_owned();
         groups.push(vec![if entry.pinned {
-            menu_item("Unpin").icon(icons::PUSH_PIN).on_click(move || {
+            crystal_item("Unpin").icon(icons::PUSH_PIN).on_click(move || {
                 settings().update(|s| s.pinned.retain(|p| bare(p) != id));
             })
         } else {
-            menu_item("Pin to dock")
+            crystal_item("Pin to dock")
                 .icon(icons::PUSH_PIN)
                 .on_click(move || {
                     settings().update(|s| s.pinned.push(id.clone()));
@@ -527,7 +527,7 @@ fn menu_groups(
         } else {
             format!("Close {} windows", windows.len())
         };
-        groups.push(vec![menu_item(label).icon(icons::CLOSE).on_click(
+        groups.push(vec![crystal_item(label).icon(icons::CLOSE).on_click(
             move || {
                 for w in &windows {
                     w.close();

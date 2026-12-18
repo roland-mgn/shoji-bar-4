@@ -12,7 +12,7 @@ use crate::ui::*;
 use anti_webui::prelude::*;
 use anti_webui::shell::prelude::*;
 use anti_webui::shell::{BatteryState, Connectivity, MenuToggle, TrayMenuItem};
-use anti_webui_md3e::components::{MenuItem, MenuStyle, menu_item, styled_menu};
+use crate::menu::{CrystalMenuItem, CrystalMenuStyle, crystal_item, crystal_menu};
 use anti_webui_md3e::icons;
 use anti_webui_md3e::motion::{fast_spatial, slow_spatial};
 use std::cell::{Cell, RefCell};
@@ -990,7 +990,7 @@ fn tray_menu(item: &TrayItem, open: Signal<bool>, at: BarPlacement) -> View {
         let this = newest.get() + 1;
         newest.set(this);
         let newest = newest.clone();
-        styled_menu(
+        crystal_menu(
             move || open.get(),
             move || {
                 if newest.get() == this {
@@ -998,19 +998,19 @@ fn tray_menu(item: &TrayItem, open: Signal<bool>, at: BarPlacement) -> View {
                 }
             },
             tray_groups(&item, &item.menu()),
-            MenuStyle::new().placement(placement),
+            CrystalMenuStyle::new().placement(placement),
         )
     })
 }
 
-fn tray_groups(item: &TrayItem, list: &[TrayMenuItem]) -> Vec<Vec<MenuItem>> {
+fn tray_groups(item: &TrayItem, list: &[TrayMenuItem]) -> Vec<Vec<CrystalMenuItem>> {
     let mut groups = vec![Vec::new()];
     for m in list.iter().filter(|m| m.visible) {
         if m.separator {
             groups.push(Vec::new());
             continue;
         }
-        let mut row = menu_item(m.label.clone());
+        let mut row = crystal_item(m.label.clone());
         if !m.children.is_empty() {
             row = row.submenu(tray_groups(item, &m.children));
         } else {
