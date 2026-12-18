@@ -14,6 +14,7 @@ use crate::ui::*;
 use anti_webui::core::images::Bitmap;
 use anti_webui::prelude::*;
 use anti_webui_md3e::ColorScheme;
+use anti_webui_md3e::components::{TimePickerStyle, time_picker};
 use anti_webui_md3e::icons;
 use anti_webui_md3e::motion::fast_spatial;
 use std::sync::Arc;
@@ -41,6 +42,15 @@ pub fn color_picker() -> Div {
         .flex_col()
         .gap(14.0_f32)
         .child(pad())
+        .child(
+            show(
+                || settings().with(|s| s.mode == ThemeMode::Auto),
+                schedule,
+            )
+            .enter(|s| s.opacity(0.0_f32).translate_y(-6.0_f32))
+            .exit(|s| s.opacity(0.0_f32).translate_y(-6.0_f32))
+            .transition(emphasized(260)),
+        )
         .child(slider_row(
             icons::COLORIZE,
             "Accent",
@@ -393,6 +403,126 @@ fn action_buttons() -> Div {
     ])
 }
 
+/// A time as the clock shows it: `07:30`, or `7:30 AM` on a 12-hour clock.
+fn clock_text(minutes: u16, twenty_four: bool) -> String {
+    let (h, m) = (minutes / 60 % 24, minutes % 60);
+    if twenty_four {
+        format!("{h:02}:{m:02}")
+    } else {
+        let period = if h < 12 { "AM" } else { "PM" };
+        let h12 = if h % 12 == 0 { 12 } else { h % 12 };
+        format!("{h12}:{m:02} {period}")
+    }
+}
+
+/// When light mode starts and ends, shown while Auto is chosen: two times, and the dial of the one
+/// tapped under them.
+fn schedule() -> Div {
+    // Which time the dial is open for: the start (`Some(true)`), the end, or none.
+    let editing = signal(None::<bool>);
+    let get = |start: bool| {
+        move || settings().with(|s| if start { s.light_start } else { s.light_end })
+    };
+    let time_chip = move |start: bool| {
+        let hovered = signal(false);
+        let open = move || editing.get() == Some(start);
+        div()
+            .flex_1()
+            .flex()
+            .flex_col()
+            .gap(2.0_f32)
+            .px(12.0_f32)
+            .py(8.0_f32)
+            .rounded(14.0_f32)
+            .access(move |a| a.label(if start { "Light mode starts" } else { "Light mode ends" }))
+            .on_hover(move |h| hovered.set(h))
+            .on_click(move |_| {
+                editing.update(|e| *e = if *e == Some(start) { None } else { Some(start) })
+            })
+            .dyn_style(move |s| {
+                let c = colors();
+                let fill = if open() {
+                    c.primary_container
+                } else if hovered.get() {
+                    c.on_surface.with_alpha(0.10)
+                } else {
+                    c.on_surface.with_alpha(0.06)
+                };
+                s.bg(fill).text_color(if open() {
+                    c.on_primary_container
+                } else {
+                    c.on_surface
+                })
+            })
+            .child(
+                static_txt(
+                    crate::theme::TextStyle::LABEL_MEDIUM,
+                    if start { "Start" } else { "End" },
+                )
+                .opacity(0.75_f32),
+            )
+            .child(txt(crate::theme::TextStyle::TITLE_MEDIUM, move || {
+                let twenty_four = settings().with(|s| s.clock_24h);
+                clock_text(get(start)(), twenty_four)
+            }))
+    };
+    let dial = move |start: bool| {
+        show(
+            move || editing.get() == Some(start),
+            move || {
+                let style = if untrack(|| settings().with(|s| s.clock_24h)) {
+                    TimePickerStyle::new().twenty_four_hours()
+                } else {
+                    TimePickerStyle::new()
+                };
+                div().flex().flex_row().justify_center().pt(6.0_f32).child(time_picker(
+                    move || {
+                        let m = get(start)();
+                        ((m / 60) as u32, (m % 60) as u32)
+                    },
+                    move |(h, m)| {
+                        let minutes = (h * 60 + m) as u16;
+                        settings().update(move |s| {
+                            if start {
+                                s.light_start = minutes
+                            } else {
+                                s.light_end = minutes
+                            }
+                        })
+                    },
+                    style,
+                ))
+            },
+        )
+        .enter(|s| s.opacity(0.0_f32).scale(0.96_f32))
+        .exit(|s| s.opacity(0.0_f32).scale(0.96_f32))
+        .transition(emphasized(260))
+    };
+    div()
+        .flex()
+        .flex_col()
+        .gap(8.0_f32)
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(8.0_f32)
+                .child(sym(icons::SCHEDULE, 18.0, |c| c.on_surface_variant))
+                .child(static_txt(crate::theme::TextStyle::LABEL_LARGE, "Light mode")),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .gap(8.0_f32)
+                .child(time_chip(true))
+                .child(time_chip(false)),
+        )
+        .child(dial(true))
+        .child(dial(false))
+}
+
 /// A knob of the glass: its icon, its name, and a flat slider from 0 to 1.
 fn slider_row(
     symbol: &'static icons::Symbol,
@@ -538,6 +668,21 @@ mod tests {
         let (grey, tonal, vivid) = (spread(0.0), spread(0.6), spread(1.0));
         assert!(grey < 0.02, "the middle is grey: {grey}");
         assert!(tonal > grey + 0.1 && vivid > tonal + 0.1, "{grey} < {tonal} < {vivid}");
+    }
+
+    #[test]
+    fn times_read_as_the_clock_shows_them() {
+        assert_eq!(clock_text(7 * 60 + 5, true), "07:05");
+        assert_eq!(clock_text(0, false), "12:00 AM");
+        assert_eq!(clock_text(19 * 60 + 30, false), "7:30 PM");
+    }
+
+    #[test]
+    fn light_can_run_through_the_night() {
+        let mut s = crate::settings::Settings::default();
+        assert!(s.light_at(12 * 60) && !s.light_at(22 * 60));
+        (s.light_start, s.light_end) = (20 * 60, 6 * 60);
+        assert!(s.light_at(23 * 60) && s.light_at(60) && !s.light_at(12 * 60));
     }
 
     #[test]

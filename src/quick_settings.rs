@@ -630,28 +630,33 @@ fn tiles() -> Div {
         )
         .child(
             settle_in(2, row())
+                // The theme: each tap goes on to the next of light, dark and by the time of day.
                 .child(tile(
-                    move || {
-                        if dark() {
-                            icons::DARK_MODE
-                        } else {
-                            icons::LIGHT_MODE
-                        }
-                    },
-                    "Dark theme",
                     move || match settings().with(|s| s.mode) {
-                        ThemeMode::Auto => "By time of day".into(),
-                        _ if dark() => "On".into(),
-                        _ => "Off".into(),
+                        ThemeMode::Auto => icons::BRIGHTNESS_AUTO,
+                        ThemeMode::Dark => icons::DARK_MODE,
+                        ThemeMode::Light => icons::LIGHT_MODE,
+                    },
+                    "Theme",
+                    move || {
+                        settings().with(|s| match s.mode {
+                            ThemeMode::Auto => format!(
+                                "Auto · {}–{}",
+                                crate::settings::hhmm(s.light_start),
+                                crate::settings::hhmm(s.light_end)
+                            ),
+                            ThemeMode::Dark => "Dark".into(),
+                            ThemeMode::Light => "Light".into(),
+                        })
                     },
                     dark,
                     || true,
                     move || {
                         settings().update(|s| {
-                            s.mode = if dark() {
-                                ThemeMode::Light
-                            } else {
-                                ThemeMode::Dark
+                            s.mode = match s.mode {
+                                ThemeMode::Light => ThemeMode::Dark,
+                                ThemeMode::Dark => ThemeMode::Auto,
+                                ThemeMode::Auto => ThemeMode::Light,
                             }
                         })
                     },

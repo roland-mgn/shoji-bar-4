@@ -7,12 +7,28 @@ use std::cell::Cell;
 use std::path::PathBuf;
 use std::time::Duration;
 
+/// When light mode starts and ends in [`ThemeMode::Auto`], in minutes after midnight.
+pub const LIGHT_START_DEFAULT: u16 = 7 * 60;
+pub const LIGHT_END_DEFAULT: u16 = 19 * 60;
+
+/// `"HH:MM"` for minutes after midnight.
+pub fn hhmm(minutes: u16) -> String {
+    format!("{:02}:{:02}", minutes / 60 % 24, minutes % 60)
+}
+
+/// Minutes after midnight from `"HH:MM"`.
+fn from_hhmm(s: &str) -> Option<u16> {
+    let (h, m) = s.split_once(':')?;
+    let (h, m): (u16, u16) = (h.trim().parse().ok()?, m.trim().parse().ok()?);
+    (h < 24 && m < 60).then_some(h * 60 + m)
+}
+
 /// Light, dark, or following the time of day.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ThemeMode {
     Light,
     Dark,
-    /// Light from 7:00 to 19:00.
+    /// Light from [`Settings::light_start`] to [`Settings::light_end`].
     Auto,
 }
 
@@ -214,6 +230,10 @@ pub struct Settings {
     pub bar_position: BarPosition,
     pub clock_24h: bool,
     pub clock_seconds: bool,
+    /// When light mode starts and ends in [`ThemeMode::Auto`], in minutes after midnight. The end
+    /// may come before the start, for light through the night.
+    pub light_start: u16,
+    pub light_end: u16,
     /// The user's picture, a copy kept next to this file; `None` for the desktop's.
     pub avatar: Option<PathBuf>,
 }
@@ -242,12 +262,24 @@ impl Default for Settings {
             bar_position: BarPosition::Top,
             clock_24h: true,
             clock_seconds: false,
+            light_start: LIGHT_START_DEFAULT,
+            light_end: LIGHT_END_DEFAULT,
             avatar: None,
         }
     }
 }
 
 impl Settings {
+    /// Whether it is light at `minutes` after midnight in [`ThemeMode::Auto`].
+    pub fn light_at(&self, minutes: u16) -> bool {
+        let (a, b) = (self.light_start, self.light_end);
+        if a <= b {
+            (a..b).contains(&minutes)
+        } else {
+            minutes >= a || minutes < b
+        }
+    }
+
     /// The first color's hue, as `0xRRGGBB` at full saturation.
     pub fn seed(&self) -> u32 {
         hsv_hex(self.hue, 1.0, SEED_VALUE)
@@ -279,6 +311,8 @@ impl Settings {
             "bar_position": self.bar_position.name(),
             "clock_24h": self.clock_24h,
             "clock_seconds": self.clock_seconds,
+            "light_start": hhmm(self.light_start),
+            "light_end": hhmm(self.light_end),
             "avatar": self.avatar.as_ref().map(|p| p.to_string_lossy().into_owned()),
         })
     }
@@ -335,6 +369,12 @@ impl Settings {
         }
         if let Some(b) = bool_of("clock_seconds") {
             s.clock_seconds = b;
+        }
+        if let Some(m) = str_of("light_start").and_then(from_hhmm) {
+            s.light_start = m;
+        }
+        if let Some(m) = str_of("light_end").and_then(from_hhmm) {
+            s.light_end = m;
         }
         s
     }

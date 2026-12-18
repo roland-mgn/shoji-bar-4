@@ -208,7 +208,9 @@ pub fn install() {
         ThemeMode::Dark => true,
         ThemeMode::Auto => {
             let t = local_time(Every::Minute);
-            !(7..19).contains(&t.hour)
+            // Widened first: the hour is a u8, and 13 * 60 would wrap.
+            let now = t.hour as u16 * 60 + t.minute as u16;
+            !settings().with(|s| s.light_at(now))
         }
     });
     DARK.with(|d| d.set(Some(dark)));
