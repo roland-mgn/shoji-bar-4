@@ -102,7 +102,9 @@ pub fn slider_style() -> SliderStyle {
 }
 
 pub fn panel(output: Output) -> Div {
-    let _ = output;
+    // The tallest the pages are shown: the output's height less the bar, the gaps round the panel
+    // and its padding. A taller page (settings, with the color picker) scrolls inside it.
+    let tallest = (output.logical_size.height as f32 - 120.0).max(240.0);
     crate::wm::refresh_display();
     let page = signal(START.with(|s| s.replace(Page::Main)));
     PAGE.with(|p| p.set(Some(page)));
@@ -138,6 +140,27 @@ pub fn panel(output: Output) -> Div {
         .exit(move |s| s.opacity(0.0_f32).translate_x(from))
         .transition(emphasized(380))
     };
+    let pages = div()
+        .relative()
+        .dyn_style(move |s| s.h(height.get()))
+        .child(page_view(Page::Main, main_page, -56.0))
+        .child(page_view(Page::Wifi, crate::qs_pages::wifi_page, 56.0))
+        .child(page_view(
+            Page::Bluetooth,
+            crate::qs_pages::bluetooth_page,
+            56.0,
+        ))
+        .child(page_view(Page::Sound, crate::qs_pages::sound_page, 56.0))
+        .child(page_view(
+            Page::Display,
+            crate::qs_pages::display_page,
+            56.0,
+        ))
+        .child(page_view(
+            Page::Settings,
+            crate::qs_settings::settings_page,
+            56.0,
+        ));
     div()
         .w(WIDTH)
         .p(16.0_f32)
@@ -153,22 +176,9 @@ pub fn panel(output: Output) -> Div {
         })
         .child(
             div()
-                .relative()
-                .dyn_style(move |s| s.h(height.get()))
-                .child(page_view(Page::Main, main_page, -56.0))
-                .child(page_view(Page::Wifi, crate::qs_pages::wifi_page, 56.0))
-                .child(page_view(
-                    Page::Bluetooth,
-                    crate::qs_pages::bluetooth_page,
-                    56.0,
-                ))
-                .child(page_view(Page::Sound, crate::qs_pages::sound_page, 56.0))
-                .child(page_view(Page::Display, crate::qs_pages::display_page, 56.0))
-                .child(page_view(
-                    Page::Settings,
-                    crate::qs_settings::settings_page,
-                    56.0,
-                )),
+                .overflow_y_scroll()
+                .dyn_style(move |s| s.h(height.get().min(tallest)))
+                .child(pages),
         )
 }
 
@@ -712,50 +722,48 @@ fn tiles() -> Div {
                     TileMode::Split(Page::Sound),
                 )),
         )
-        .child(
-            settle_in(4, row()).child(tile(
-                move || {
-                    let d = display.get();
-                    if !d.has_external() {
-                        icons::LAPTOP_MAC
-                    } else {
-                        match d.effective_mode() {
-                            "desk" => icons::DESKTOP_WINDOWS,
-                            "extend" => icons::DEVICES,
-                            "mirror" => icons::CAST_CONNECTED,
-                            _ => icons::LAPTOP_MAC,
-                        }
-                    }
-                },
-                "Display",
-                move || {
-                    let d = display.get();
-                    let Some(ext) = d.external() else {
-                        return if d.loaded {
-                            "Built-in only · No external display".into()
-                        } else {
-                            "Built-in only".into()
-                        };
-                    };
-                    let ext_name = ext.short_name();
-                    let hdr_suffix = if d.hdr_supported() && d.hdr {
-                        " · HDR10"
-                    } else {
-                        ""
-                    };
+        .child(settle_in(4, row()).child(tile(
+            move || {
+                let d = display.get();
+                if !d.has_external() {
+                    icons::LAPTOP_MAC
+                } else {
                     match d.effective_mode() {
-                        "desk" => format!("External only · {ext_name}{hdr_suffix}"),
-                        "extend" => format!("Extend · {ext_name} + Built-in{hdr_suffix}"),
-                        "mirror" => format!("Mirror · {ext_name}"),
-                        _ => format!("Built-in only · {ext_name} off"),
+                        "desk" => icons::DESKTOP_WINDOWS,
+                        "extend" => icons::DEVICES,
+                        "mirror" => icons::CAST_CONNECTED,
+                        _ => icons::LAPTOP_MAC,
                     }
-                },
-                move || display.with(|d| d.has_external() && d.effective_mode() != "bed"),
-                || true,
-                || {},
-                TileMode::Navigate(Page::Display),
-            )),
-        )
+                }
+            },
+            "Display",
+            move || {
+                let d = display.get();
+                let Some(ext) = d.external() else {
+                    return if d.loaded {
+                        "Built-in only · No external display".into()
+                    } else {
+                        "Built-in only".into()
+                    };
+                };
+                let ext_name = ext.short_name();
+                let hdr_suffix = if d.hdr_supported() && d.hdr {
+                    " · HDR10"
+                } else {
+                    ""
+                };
+                match d.effective_mode() {
+                    "desk" => format!("External only · {ext_name}{hdr_suffix}"),
+                    "extend" => format!("Extend · {ext_name} + Built-in{hdr_suffix}"),
+                    "mirror" => format!("Mirror · {ext_name}"),
+                    _ => format!("Built-in only · {ext_name} off"),
+                }
+            },
+            move || display.with(|d| d.has_external() && d.effective_mode() != "bed"),
+            || true,
+            || {},
+            TileMode::Navigate(Page::Display),
+        )))
 }
 
 /// The volume and the brightness.

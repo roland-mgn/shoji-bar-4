@@ -67,7 +67,7 @@ pub fn share_theme() {
     effect(move || {
         let s = settings().get();
         // The settings, not the picker's draft: ShojiWM and the apps change once it is let go.
-        let scheme = scheme_for(&s.seeds(), is_dark());
+        let scheme = scheme_for(&s.seeds(), s.sat, is_dark());
         let message = theme_message(&scheme, is_dark(), s.accent, s.tint);
         STATE.lock().unwrap().latest = Some(message);
         CHANGED.notify_all();

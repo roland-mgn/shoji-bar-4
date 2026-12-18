@@ -525,6 +525,22 @@ mod tests {
     }
 
     #[test]
+    fn going_out_from_the_middle_makes_the_colors_more_vivid() {
+        // How colorful the main roles are together: one role alone can sit at the edge of what
+        // its tone can show (blue's light primary in the dark) while the others still gain.
+        let spread = |sat: f32| {
+            let c = crate::theme::scheme_for(&[0x2060d0], sat, true);
+            [c.primary, c.primary_container, c.secondary_container, c.surface_container]
+                .iter()
+                .map(|p| p.r.max(p.g).max(p.b) - p.r.min(p.g).min(p.b))
+                .sum::<f32>()
+        };
+        let (grey, tonal, vivid) = (spread(0.0), spread(0.6), spread(1.0));
+        assert!(grey < 0.02, "the middle is grey: {grey}");
+        assert!(tonal > grey + 0.1 && vivid > tonal + 0.1, "{grey} < {tonal} < {vivid}");
+    }
+
+    #[test]
     fn the_default_tint_leaves_the_ice_as_it_was() {
         use crate::theme::ice_shift;
         assert_eq!(ice_shift(crate::settings::TINT_DEFAULT), 0.0);

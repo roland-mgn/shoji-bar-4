@@ -13,32 +13,55 @@ use std::cell::Cell;
 pub use anti_webui_md3e::color_scheme as colors;
 pub use anti_webui_md3e::typography::TextStyle;
 
-/// The scheme made from one seed.
-fn scheme_of_seed(seed: u32, dark: bool) -> ColorScheme {
+/// The scheme made from one seed in one variant.
+fn variant_of_seed(seed: u32, variant: SchemeVariant, dark: bool) -> ColorScheme {
     ColorScheme::from_seed_with(
         rgb(seed),
         SchemeOptions {
-            variant: SchemeVariant::TonalSpot,
+            variant,
             dark,
             ..Default::default()
         },
     )
 }
 
+/// Where on the way out from the middle of the pad the standard scheme (TonalSpot) is: inside
+/// it the colors fade to grey (Monochrome at the middle), outside they get vivid (Vibrant at the
+/// edge). The default saturation sits on it, so it gives the look from before the picker.
+const TONAL_AT: f32 = 0.6;
+
+/// The scheme made from one seed's hue, as colorful as `sat` (0..1) says. Material's variants each
+/// set their own chroma whatever the seed's, so `sat` blends between them instead: the tones,
+/// and so the contrast, stay those of a real scheme all the way.
+fn scheme_of_seed(seed: u32, sat: f32, dark: bool) -> ColorScheme {
+    let tonal = variant_of_seed(seed, SchemeVariant::TonalSpot, dark);
+    let sat = sat.clamp(0.0, 1.0);
+    if sat < TONAL_AT {
+        variant_of_seed(seed, SchemeVariant::Monochrome, dark).lerp(&tonal, sat / TONAL_AT)
+    } else if sat > TONAL_AT {
+        tonal.lerp(
+            &variant_of_seed(seed, SchemeVariant::Vibrant, dark),
+            (sat - TONAL_AT) / (1.0 - TONAL_AT),
+        )
+    } else {
+        tonal
+    }
+}
+
 /// The scheme made from the picker's colors: the first makes the whole scheme, the second (if
 /// any) its secondary roles and the third its tertiary ones, each taken from the primary roles of
-/// the scheme it alone would make.
-pub fn scheme_for(seeds: &[u32], dark: bool) -> ColorScheme {
-    let mut scheme = scheme_of_seed(seeds.first().copied().unwrap_or(0x6750a4), dark);
+/// the scheme it alone would make. All are as colorful as `sat`.
+pub fn scheme_for(seeds: &[u32], sat: f32, dark: bool) -> ColorScheme {
+    let mut scheme = scheme_of_seed(seeds.first().copied().unwrap_or(0x6750a4), sat, dark);
     if let Some(&seed) = seeds.get(1) {
-        let other = scheme_of_seed(seed, dark);
+        let other = scheme_of_seed(seed, sat, dark);
         scheme.secondary = other.primary;
         scheme.on_secondary = other.on_primary;
         scheme.secondary_container = other.primary_container;
         scheme.on_secondary_container = other.on_primary_container;
     }
     if let Some(&seed) = seeds.get(2) {
-        let other = scheme_of_seed(seed, dark);
+        let other = scheme_of_seed(seed, sat, dark);
         scheme.tertiary = other.primary;
         scheme.on_tertiary = other.on_primary;
         scheme.tertiary_container = other.primary_container;
@@ -118,7 +141,8 @@ pub fn shown() -> Settings {
 /// The scheme the colors are going to, without the steps on the way there, for what can't follow
 /// them as they change (a picture made in a color).
 pub fn target_scheme() -> ColorScheme {
-    scheme_for(&shown().seeds(), is_dark())
+    let s = shown();
+    scheme_for(&s.seeds(), s.sat, is_dark())
 }
 
 /// Whether the scheme is dark now.
@@ -189,10 +213,14 @@ pub fn install() {
     });
     DARK.with(|d| d.set(Some(dark)));
 
-    let seeds = memo(|| shown().seeds());
+    let seeds = memo(|| {
+        let s = shown();
+        (s.seeds(), s.sat)
+    });
     let first = Cell::new(true);
     effect(move || {
-        let scheme = scheme_for(&seeds.get(), dark.get());
+        let (seeds, sat) = seeds.get();
+        let scheme = scheme_for(&seeds, sat, dark.get());
         if first.replace(false) {
             set_color_scheme(scheme);
         } else if draft().with(Option::is_some) {

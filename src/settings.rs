@@ -248,16 +248,18 @@ impl Default for Settings {
 }
 
 impl Settings {
-    /// The first color, as `0xRRGGBB`.
+    /// The first color's hue, as `0xRRGGBB` at full saturation.
     pub fn seed(&self) -> u32 {
-        hsv_hex(self.hue, self.sat, SEED_VALUE)
+        hsv_hex(self.hue, 1.0, SEED_VALUE)
     }
 
-    /// Every color of the picker, the first one first, as `0xRRGGBB`.
+    /// Every color of the picker, the first one first, as `0xRRGGBB`: their hues only, at full
+    /// saturation. How colorful the scheme is comes from [`Settings::sat`] (see
+    /// `theme::scheme_for`), since Material's schemes set their own chroma whatever the seed's.
     pub fn seeds(&self) -> Vec<u32> {
         let mut seeds = vec![self.seed()];
         for offset in self.harmony.offsets(self.color_count) {
-            seeds.push(hsv_hex(self.hue + offset, self.sat, SEED_VALUE));
+            seeds.push(hsv_hex(self.hue + offset, 1.0, SEED_VALUE));
         }
         seeds
     }
