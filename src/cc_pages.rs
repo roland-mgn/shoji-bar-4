@@ -1,8 +1,8 @@
-//! The pages quick settings opens from its tiles in place of what it shows first: Wi-Fi,
+//! The pages the Control Center opens from its tiles in place of what it shows first: Wi-Fi,
 //! Bluetooth and sound. Each has a header with the way back.
 
 use crate::appinfo::icon_file;
-use crate::quick_settings::{Page, go, section, slider_style};
+use crate::control_center::{Page, go, section, slider_style};
 use crate::theme::{TextStyle, colors};
 use crate::ui::*;
 use anti_webui::prelude::*;
@@ -1184,7 +1184,7 @@ fn display_mode_row(
             if !enabled() || untrack(active) {
                 return;
             }
-            if let Some((open_out, crate::panels::Panel::QuickSettings)) = crate::panels::current()
+            if let Some((open_out, crate::panels::Panel::ControlCenter)) = crate::panels::current()
             {
                 let open_internal = crate::wm::is_internal_output_name(&open_out);
                 if (mode_id == "desk" && open_internal) || (mode_id == "bed" && !open_internal) {

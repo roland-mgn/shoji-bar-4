@@ -1,7 +1,8 @@
-//! Quick settings: who is here and the power buttons, toggles as tiles, the volume and the
-//! brightness, the battery, what is playing, and the notifications. Some tiles lead to a page of
-//! their own (`qs_pages`), which takes the place of all this in the panel; the gear leads to the
-//! settings of the shell (`qs_settings`).
+//! The Control Center: who is here and the power buttons, toggles as tiles, the volume and the
+//! brightness, and the battery; the notifications have a panel of their own
+//! (`notification_center`). Some tiles lead to a page of
+//! their own (`cc_pages`), which takes the place of all this in the panel; the gear leads to the
+//! settings of the shell (`cc_settings`).
 
 use crate::bar::wifi_icon;
 use crate::power_dialog::Ask;
@@ -49,19 +50,19 @@ pub fn open_at(page: Page) {
 /// Opens the panel directly at `page` on `output`.
 pub fn open_at_output(output: &str, page: Page) {
     let is_open_here = crate::panels::current()
-        .is_some_and(|(o, p)| o == output && p == crate::panels::Panel::QuickSettings);
+        .is_some_and(|(o, p)| o == output && p == crate::panels::Panel::ControlCenter);
     if is_open_here {
         go(page);
     } else {
         START.with(|s| s.set(page));
-        crate::panels::open(output, crate::panels::Panel::QuickSettings);
+        crate::panels::open(output, crate::panels::Panel::ControlCenter);
     }
 }
 
 /// Toggles the panel directly at `page` on `output` (closes if already showing `page`, else switches/opens).
 pub fn toggle_at(output: &str, page: Page) {
     let is_open_here = crate::panels::current()
-        .is_some_and(|(o, p)| o == output && p == crate::panels::Panel::QuickSettings);
+        .is_some_and(|(o, p)| o == output && p == crate::panels::Panel::ControlCenter);
     if is_open_here {
         if page_signal().is_some_and(|p| p.get_untracked() == page) {
             crate::panels::close();
@@ -70,7 +71,7 @@ pub fn toggle_at(output: &str, page: Page) {
         }
     } else {
         START.with(|s| s.set(page));
-        crate::panels::open(output, crate::panels::Panel::QuickSettings);
+        crate::panels::open(output, crate::panels::Panel::ControlCenter);
     }
 }
 
@@ -144,21 +145,21 @@ pub fn panel(output: Output) -> Div {
         .relative()
         .dyn_style(move |s| s.h(height.get()))
         .child(page_view(Page::Main, main_page, -56.0))
-        .child(page_view(Page::Wifi, crate::qs_pages::wifi_page, 56.0))
+        .child(page_view(Page::Wifi, crate::cc_pages::wifi_page, 56.0))
         .child(page_view(
             Page::Bluetooth,
-            crate::qs_pages::bluetooth_page,
+            crate::cc_pages::bluetooth_page,
             56.0,
         ))
-        .child(page_view(Page::Sound, crate::qs_pages::sound_page, 56.0))
+        .child(page_view(Page::Sound, crate::cc_pages::sound_page, 56.0))
         .child(page_view(
             Page::Display,
-            crate::qs_pages::display_page,
+            crate::cc_pages::display_page,
             56.0,
         ))
         .child(page_view(
             Page::Settings,
-            crate::qs_settings::settings_page,
+            crate::cc_settings::settings_page,
             56.0,
         ));
     div()
@@ -190,12 +191,11 @@ fn main_page() -> Div {
         .gap(12.0_f32)
         .child(settle_in(0, header()))
         .child(tiles())
-        .child(settle_in(5, sliders()))
+        .child(settle_in(4, sliders()))
         .child(show(
             || battery().available(),
-            || settle_in(6, crate::battery_card::card()),
+            || settle_in(5, crate::battery_card::card()),
         ))
-        .child(crate::notify::history(7))
 }
 
 /// A section of the panel on a card of its own.
@@ -555,12 +555,6 @@ fn tiles() -> Div {
     let bt = bluetooth();
     let a = audio();
     let p = power_profiles();
-    let server = crate::notify::server();
-    let has_server = server.is_some();
-    let dnd = memo({
-        let server = server.clone();
-        move || server.as_ref().is_some_and(|s| s.do_not_disturb())
-    });
     let profile_label = |name: &str| match name {
         "power-saver" => "Power saver".to_owned(),
         "performance" => "Performance".to_owned(),
@@ -663,28 +657,6 @@ fn tiles() -> Div {
                     TileMode::Toggle,
                 ))
                 .child(tile(
-                    move || {
-                        if dnd.get() {
-                            icons::NOTIFICATIONS_OFF
-                        } else {
-                            icons::NOTIFICATIONS
-                        }
-                    },
-                    "Do not disturb",
-                    move || if dnd.get() { "On".into() } else { "Off".into() },
-                    move || dnd.get(),
-                    move || has_server,
-                    move || {
-                        if let Some(s) = &server {
-                            s.set_do_not_disturb(!s.do_not_disturb());
-                        }
-                    },
-                    TileMode::Toggle,
-                )),
-        )
-        .child(
-            settle_in(3, row())
-                .child(tile(
                     move || match p.active().as_str() {
                         "power-saver" => icons::ENERGY_SAVINGS_LEAF,
                         "performance" => icons::SPEED,
@@ -702,7 +674,10 @@ fn tiles() -> Div {
                         }
                     },
                     TileMode::Toggle,
-                ))
+                )),
+        )
+        .child(
+            settle_in(3, row())
                 .child(tile(
                     move || {
                         if a.default_source().is_some_and(|s| s.muted) {
@@ -725,50 +700,50 @@ fn tiles() -> Div {
                         }
                     },
                     TileMode::Split(Page::Sound),
+                ))
+                .child(tile(
+                    move || {
+                        let d = display.get();
+                        if !d.has_external() {
+                            icons::LAPTOP_MAC
+                        } else {
+                            match d.effective_mode() {
+                                "desk" => icons::DESKTOP_WINDOWS,
+                                "extend" => icons::DEVICES,
+                                "mirror" => icons::CAST_CONNECTED,
+                                _ => icons::LAPTOP_MAC,
+                            }
+                        }
+                    },
+                    "Display",
+                    move || {
+                        let d = display.get();
+                        let Some(ext) = d.external() else {
+                            return if d.loaded {
+                                "Built-in only · No external display".into()
+                            } else {
+                                "Built-in only".into()
+                            };
+                        };
+                        let ext_name = ext.short_name();
+                        let hdr_suffix = if d.hdr_supported() && d.hdr {
+                            " · HDR10"
+                        } else {
+                            ""
+                        };
+                        match d.effective_mode() {
+                            "desk" => format!("External only · {ext_name}{hdr_suffix}"),
+                            "extend" => format!("Extend · {ext_name} + Built-in{hdr_suffix}"),
+                            "mirror" => format!("Mirror · {ext_name}"),
+                            _ => format!("Built-in only · {ext_name} off"),
+                        }
+                    },
+                    move || display.with(|d| d.has_external() && d.effective_mode() != "bed"),
+                    || true,
+                    || {},
+                    TileMode::Navigate(Page::Display),
                 )),
         )
-        .child(settle_in(4, row()).child(tile(
-            move || {
-                let d = display.get();
-                if !d.has_external() {
-                    icons::LAPTOP_MAC
-                } else {
-                    match d.effective_mode() {
-                        "desk" => icons::DESKTOP_WINDOWS,
-                        "extend" => icons::DEVICES,
-                        "mirror" => icons::CAST_CONNECTED,
-                        _ => icons::LAPTOP_MAC,
-                    }
-                }
-            },
-            "Display",
-            move || {
-                let d = display.get();
-                let Some(ext) = d.external() else {
-                    return if d.loaded {
-                        "Built-in only · No external display".into()
-                    } else {
-                        "Built-in only".into()
-                    };
-                };
-                let ext_name = ext.short_name();
-                let hdr_suffix = if d.hdr_supported() && d.hdr {
-                    " · HDR10"
-                } else {
-                    ""
-                };
-                match d.effective_mode() {
-                    "desk" => format!("External only · {ext_name}{hdr_suffix}"),
-                    "extend" => format!("Extend · {ext_name} + Built-in{hdr_suffix}"),
-                    "mirror" => format!("Mirror · {ext_name}"),
-                    _ => format!("Built-in only · {ext_name} off"),
-                }
-            },
-            move || display.with(|d| d.has_external() && d.effective_mode() != "bed"),
-            || true,
-            || {},
-            TileMode::Navigate(Page::Display),
-        )))
 }
 
 /// The volume and the brightness.

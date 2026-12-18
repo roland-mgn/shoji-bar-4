@@ -1,6 +1,6 @@
-//! The panels that open over the desktop: quick settings, the calendar, the launcher, the
-//! clipboard's history, what is playing and the question before shutting down. At most
-//! one is open on an output. Each is a layer over all of the output that is there from when the
+//! The panels that open over the desktop: the Control Center, the notification center, the
+//! calendar, the launcher, the clipboard's history, what is playing and the question before
+//! shutting down. At most one is open on an output. Each is a layer over all of the output that is there from when the
 //! panel starts to open until it has finished closing; a click outside the panel closes it.
 
 use crate::placement::{AnchorPoint, BarPlacement, PanelSide};
@@ -10,7 +10,9 @@ use std::cell::Cell;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Panel {
-    QuickSettings,
+    ControlCenter,
+    /// What came, under the bell on the bar.
+    NotificationCenter,
     Calendar,
     Launcher,
     Clipboard,
@@ -21,8 +23,9 @@ pub enum Panel {
 }
 
 impl Panel {
-    pub(crate) const ALL: [Panel; 7] = [
-        Self::QuickSettings,
+    pub(crate) const ALL: [Panel; 8] = [
+        Self::ControlCenter,
+        Self::NotificationCenter,
         Self::Calendar,
         Self::Launcher,
         Self::Clipboard,
@@ -33,7 +36,8 @@ impl Panel {
 
     pub(crate) fn name(self) -> &'static str {
         match self {
-            Self::QuickSettings => "quick-settings",
+            Self::ControlCenter => "control-center",
+            Self::NotificationCenter => "notification-center",
             Self::Calendar => "calendar",
             Self::Launcher => "launcher",
             Self::Clipboard => "clipboard",
@@ -43,8 +47,12 @@ impl Panel {
         }
     }
 
-    /// The panels a command may open; the source pick opens only with a question.
+    /// The panels a command may open; the source pick opens only with a question. The Control
+    /// Center still answers to its old name, `quick-settings`.
     pub fn from_name(name: &str) -> Option<Self> {
+        if name == "quick-settings" {
+            return Some(Self::ControlCenter);
+        }
         Self::ALL
             .into_iter()
             .filter(|p| *p != Self::SourcePick)
@@ -69,9 +77,15 @@ impl Panel {
     fn veiled(self) -> bool {
         self.centered()
     }
+
+    /// Whether it opens next to the island it was opened from, which the bar moving takes away.
+    fn anchored(self) -> bool {
+        matches!(self, Self::Media | Self::NotificationCenter)
+    }
 }
 
-/// A panel invocation on one output. Media carries its invoking island's centre.
+/// A panel invocation on one output. Media and the notification center carry their invoking
+/// island's centre.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Invocation {
     output: String,
@@ -159,7 +173,7 @@ pub fn view(output: Output, panel: Panel) -> Div {
 fn place_panel(root: Style, panel: Panel, at: BarPlacement) -> Style {
     let clearance = at.clearance();
     match panel {
-        Panel::QuickSettings => match at.side() {
+        Panel::ControlCenter => match at.side() {
             PanelSide::Below => root.items_end().justify_start().pt(clearance).pr(14.0_f32),
             PanelSide::Left => root.items_start().justify_end().pl(clearance).pb(14.0_f32),
             PanelSide::Right => root.items_end().justify_end().pr(clearance).pb(14.0_f32),
@@ -170,7 +184,7 @@ fn place_panel(root: Style, panel: Panel, at: BarPlacement) -> Style {
             PanelSide::Right => root.items_end().justify_center().pr(clearance),
         },
         // Next to the bar's island of it, which supplies the other coordinate.
-        Panel::Media => match at.side() {
+        Panel::Media | Panel::NotificationCenter => match at.side() {
             PanelSide::Below => root.items_start().justify_start().pt(clearance),
             PanelSide::Left => root.items_start().justify_start().pl(clearance),
             PanelSide::Right => root.items_end().justify_start().pr(clearance),
@@ -212,13 +226,17 @@ pub(crate) fn surface_at(
     placement: Memo<BarPlacement>,
 ) -> Div {
     let content = move || match panel {
-        Panel::QuickSettings => crate::quick_settings::panel(output.clone()),
+        Panel::ControlCenter => crate::control_center::panel(output.clone()),
         Panel::Calendar => crate::calendar::panel(),
         Panel::Launcher => crate::launcher::panel(output.clone()),
         Panel::Clipboard => crate::clipboard::panel(output.clone()),
         Panel::Media => {
             let anchor = untrack(|| invocation.get()).and_then(|i| i.anchor);
             crate::media_panel::panel(output.clone(), anchor, untrack(|| placement.get()))
+        }
+        Panel::NotificationCenter => {
+            let anchor = untrack(|| invocation.get()).and_then(|i| i.anchor);
+            crate::notification_center::panel(output.clone(), anchor, untrack(|| placement.get()))
         }
         Panel::Power => crate::power_dialog::panel(),
         Panel::SourcePick => crate::source_picker::panel(),
@@ -242,9 +260,9 @@ pub(crate) fn surface_at(
         .flex_col()
         .select_none()
         .on_key_down(move |e| {
-            // Out of a page of quick settings first, then out of the panel.
+            // Out of a page of the Control Center first, then out of the panel.
             if e.key == Key::Named(NamedKey::Escape)
-                && !(panel == Panel::QuickSettings && crate::quick_settings::back())
+                && !(panel == Panel::ControlCenter && crate::control_center::back())
             {
                 close();
             }
@@ -257,7 +275,7 @@ pub(crate) fn surface_at(
         }));
     // Where it is follows the bar, without what is in it being built again.
     let mut root = root.dyn_style(move |s| place_panel(s, panel, placement.get()));
-    if panel == Panel::Media {
+    if panel.anchored() {
         // It is put by the island it was opened from, which has just gone with the bar.
         let first = Cell::new(true);
         effect(move || {
@@ -321,6 +339,38 @@ mod tests {
             };
             let opened = invocation(&other, Panel::Media);
             assert_eq!(opened.get().and_then(|i| i.anchor), None);
+        });
+        owner.dispose();
+        close();
+    }
+
+    #[test]
+    fn the_control_center_answers_to_its_old_name() {
+        assert_eq!(Panel::from_name("quick-settings"), Some(Panel::ControlCenter));
+        assert_eq!(Panel::from_name("control-center"), Some(Panel::ControlCenter));
+        assert_eq!(
+            Panel::from_name("notification-center"),
+            Some(Panel::NotificationCenter)
+        );
+        assert_eq!(Panel::from_name("source-pick"), None);
+    }
+
+    #[test]
+    fn the_notification_center_opens_by_its_bell() {
+        close();
+        let output = Output {
+            name: "DP-1".to_owned(),
+            ..Default::default()
+        };
+        let bell = AnchorPoint { x: 1500.0, y: 18.0 };
+        let ((), owner) = create_root(|| {
+            toggle_at(&output, Panel::NotificationCenter, bell);
+            let opened = invocation(&output, Panel::NotificationCenter);
+            assert_eq!(opened.get().and_then(|i| i.anchor), Some(bell));
+            // Opening the Control Center takes its place.
+            toggle(&output, Panel::ControlCenter);
+            assert!(!is_open(&output, Panel::NotificationCenter));
+            assert!(is_open(&output, Panel::ControlCenter));
         });
         owner.dispose();
         close();

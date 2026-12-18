@@ -6,7 +6,7 @@ A Material 3 Expressive desktop shell for [ShojiWM](https://github.com/bea4dev/S
 
 - **Top or vertical side bar** of floating islands: launcher, workspaces, the active window, a rolling clock, now playing, tray and status icons.
 - **Dock** that hides at the bottom edge and rises when the pointer reaches it.
-- **Quick settings**, **calendar**, **launcher**, **clipboard history**, **media player**, **notifications**, **OSD** and a **lock screen**.
+- **Control Center**, **notification center**, **calendar**, **launcher**, **clipboard history**, **media player**, **notifications**, **OSD** and a **lock screen**.
 - **Dynamic color** from a seed or the wallpaper, moved to on a spring everywhere at once, window frames included.
 - Springs and shape morphs throughout, and no frames drawn while nothing moves (0% CPU when idle).
 
@@ -28,7 +28,7 @@ nix develop -c cargo build --release
 
 `nix build` builds a package (`result/bin/shoji-bar-4`) instead.
 
-ShojiWM's default config starts `~/.config/shoji-bar-4/target/release/shoji-bar-4` with the session, binds its keys (`Super` for the launcher, `Super+N` quick settings, `Super+C` calendar, `Super+V` clipboard, `Super+L` lock) and draws the window frames in the shell's colors. With another config, see [Using it with ShojiWM](docs/usage.md#using-it-with-shojiwm).
+ShojiWM's default config starts `~/.config/shoji-bar-4/target/release/shoji-bar-4` with the session, binds its keys (`Super` for the launcher, `Super+N` the notification center, `Super+C` the Control Center, `Super+D` the calendar, `Super+V` clipboard, `Super+L` lock) and draws the window frames in the shell's colors. With another config, see [Using it with ShojiWM](docs/usage.md#using-it-with-shojiwm).
 
 ## Documentation
 

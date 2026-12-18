@@ -82,6 +82,15 @@ impl BarPlacement {
     }
 }
 
+/// How far a panel opened by an island keeps from the output's edges.
+pub const PANEL_EDGE: f32 = 14.0;
+
+/// The start of a panel `length` long opened by the island whose centre is at `at` along the bar:
+/// centred on the island, but kept on an output `room` long.
+pub fn anchored_start(at: f32, length: f32, room: f32) -> f32 {
+    (at - length / 2.0).clamp(PANEL_EDGE, (room - length - PANEL_EDGE).max(PANEL_EDGE))
+}
+
 /// The current setting, as one immutable placement snapshot.
 pub fn current() -> BarPlacement {
     BarPlacement::new(settings().with(|s| s.bar_position))
@@ -90,4 +99,20 @@ pub fn current() -> BarPlacement {
 /// Follows placement without waking downstream users for unrelated settings changes.
 pub fn memoized() -> Memo<BarPlacement> {
     memo(current)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_anchored_panel_stays_on_the_output() {
+        // Centred under an island in the middle.
+        assert_eq!(anchored_start(800.0, 400.0, 1600.0), 600.0);
+        // At the corner, it keeps its distance from the edge.
+        assert_eq!(anchored_start(1590.0, 400.0, 1600.0), 1600.0 - 400.0 - PANEL_EDGE);
+        assert_eq!(anchored_start(10.0, 400.0, 1600.0), PANEL_EDGE);
+        // Taller than the output, it starts at the edge.
+        assert_eq!(anchored_start(300.0, 900.0, 600.0), PANEL_EDGE);
+    }
 }

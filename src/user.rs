@@ -1,5 +1,5 @@
 //! Who is here: the user's name and picture. The picture is the one chosen in the settings page
-//! of quick settings, else the desktop's (`~/.face.icon`, `~/.face`, or AccountsService's).
+//! of the Control Center, else the desktop's (`~/.face.icon`, `~/.face`, or AccountsService's).
 
 use crate::settings::settings;
 use crate::theme::{TextStyle, colors};

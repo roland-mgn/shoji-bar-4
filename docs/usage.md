@@ -41,7 +41,7 @@ COMPOSITOR.portal.onSourcePick((request, context) =>
 );
 ```
 
-The layer namespaces are `shoji-bar-4-bar`, `-dock`, `-quick-settings`, `-calendar`, `-launcher`, `-clipboard`, `-media`, `-notifications`, `-osd`, `-power`, `-source-pick` and `-wallpaper`. Use them to give layers ShojiWM effects such as blur.
+The layer namespaces are `shoji-bar-4-bar`, `-dock`, `-control-center`, `-notification-center`, `-calendar`, `-launcher`, `-clipboard`, `-media`, `-notifications`, `-osd`, `-power`, `-source-pick` and `-wallpaper`. Use them to give layers ShojiWM effects such as blur.
 
 ## Commands
 
@@ -49,7 +49,8 @@ The running shell takes commands over its socket (`$XDG_RUNTIME_DIR/shoji-bar-4.
 
 ```sh
 shoji-bar-4 msg toggle launcher [OUTPUT]       # without OUTPUT: the output of the focused window
-shoji-bar-4 msg toggle quick-settings [OUTPUT]
+shoji-bar-4 msg toggle control-center [OUTPUT]   # also answers to quick-settings
+shoji-bar-4 msg toggle notification-center [OUTPUT]
 shoji-bar-4 msg toggle calendar [OUTPUT]
 shoji-bar-4 msg toggle clipboard [OUTPUT]
 shoji-bar-4 msg toggle media [OUTPUT]
@@ -64,7 +65,7 @@ shoji-bar-4 msg quit
 
 ## Settings
 
-Settings are kept in `$XDG_STATE_HOME/shoji-bar-4/settings.json` (usually `~/.local/state/…`). Changes made in the quick settings are saved there, and you can also edit the file by hand.
+Settings are kept in `$XDG_STATE_HOME/shoji-bar-4/settings.json` (usually `~/.local/state/…`). Changes made in the Control Center are saved there, and you can also edit the file by hand.
 
 | Key | Meaning |
 |---|---|

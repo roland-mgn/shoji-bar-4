@@ -1,10 +1,12 @@
 //! Being the notification daemon, when no one else is: notifications pop up at the top right as
-//! cards that slide in, and stay in a list in quick settings until they are cleared.
+//! cards that slide in, and stay in the notification center until they are cleared. Which of them
+//! have been seen there, and which pop-ups to keep off the screen, is kept here: the server knows
+//! neither.
 
 use crate::appinfo::{app_by_id, app_icon, icon_file};
+use crate::panels::Panel;
 use crate::theme::{
-    TextStyle, colors, frosted_border, frosted_card_bg, frosted_panel_bg, frosted_panel_shadows,
-    frosted_subcard_bg,
+    TextStyle, colors, frosted_border, frosted_panel_bg, frosted_panel_shadows, frosted_subcard_bg,
 };
 use crate::ui::*;
 use anti_webui::prelude::*;
@@ -12,10 +14,13 @@ use anti_webui::shell::Urgency;
 use anti_webui::shell::prelude::*;
 use anti_webui_md3e::components::{ButtonSize, ButtonStyle, styled_button};
 use anti_webui_md3e::icons;
-use std::cell::OnceCell;
+use std::cell::{Cell, OnceCell};
+use std::collections::HashSet;
+use std::time::Instant;
 
 thread_local! {
     static SERVER: OnceCell<Option<NotificationServer>> = const { OnceCell::new() };
+    static TRACKING: Cell<Option<Tracking>> = const { Cell::new(None) };
 }
 
 /// The notification server, if this got the name on the bus.
@@ -32,8 +37,194 @@ pub fn server() -> Option<NotificationServer> {
     })
 }
 
+/// A notification as it came: one replaced under the same id is another, to be seen again.
+pub(crate) type SeenKey = (u32, Instant);
+
+/// What the dot on the bell and the grouping need to know of a notification.
+pub(crate) trait Kept {
+    fn seen_key(&self) -> SeenKey;
+    fn critical(&self) -> bool;
+    /// The name of the app it came from, as shown.
+    fn app(&self) -> &str;
+    /// What puts it with others: the app's desktop entry, else its name.
+    fn group_key(&self) -> &str;
+}
+
+impl Kept for Notification {
+    fn seen_key(&self) -> SeenKey {
+        (self.id, self.received())
+    }
+
+    fn critical(&self) -> bool {
+        self.urgency == Urgency::Critical
+    }
+
+    fn app(&self) -> &str {
+        &self.app_name
+    }
+
+    fn group_key(&self) -> &str {
+        match self.desktop_entry.as_deref() {
+            Some(entry) if !entry.is_empty() => entry,
+            _ => &self.app_name,
+        }
+    }
+}
+
+/// What the notification center has shown and what it keeps off the screen.
+#[derive(Clone, Copy)]
+struct Tracking {
+    /// Those that were in the list while the notification center was open.
+    seen: Signal<HashSet<SeenKey>>,
+    /// Pop-ups not to be shown: they were in the list while it was open.
+    hushed: Signal<HashSet<u32>>,
+    /// Those that had not been seen when it opened, or came while it was open, for this visit.
+    fresh: Signal<HashSet<SeenKey>>,
+}
+
+fn tracking() -> Tracking {
+    TRACKING.with(|t| {
+        t.get().unwrap_or_else(|| {
+            let (tracking, _) = create_root(|| {
+                let tracking = Tracking {
+                    seen: signal(HashSet::new()),
+                    hushed: signal(HashSet::new()),
+                    fresh: signal(HashSet::new()),
+                };
+                watch_center(tracking);
+                tracking
+            });
+            t.set(Some(tracking));
+            tracking
+        })
+    })
+}
+
+/// While the notification center is open anywhere, all that is in it is seen and pops up no more;
+/// what had not been seen when it opened, and what comes while it is open, is fresh.
+fn watch_center(t: Tracking) {
+    let open = memo(|| {
+        crate::panels::current().is_some_and(|(_, p)| p == Panel::NotificationCenter)
+    });
+    let was_open = Cell::new(false);
+    effect(move || {
+        if !open.get() {
+            was_open.set(false);
+            return;
+        }
+        let Some(server) = server() else {
+            return;
+        };
+        let list = server.notifications();
+        let popups: Vec<u32> = server.popups().iter().map(|n| n.id).collect();
+        let keys: HashSet<SeenKey> = list.iter().map(Kept::seen_key).collect();
+        let new: HashSet<SeenKey> = t
+            .seen
+            .with_untracked(|seen| keys.difference(seen).copied().collect());
+        if was_open.replace(true) {
+            if !new.is_empty() {
+                t.fresh.update(|f| f.extend(new.iter().copied()));
+            }
+        } else {
+            t.fresh.set(new.clone());
+        }
+        // What has gone from the list need not be remembered.
+        if !new.is_empty() || t.seen.with_untracked(|s| s.len() != keys.len()) {
+            t.seen.set(keys);
+        }
+        let hush: Vec<u32> = t
+            .hushed
+            .with_untracked(|h| popups.iter().copied().filter(|id| !h.contains(id)).collect());
+        if !hush.is_empty() {
+            t.hushed.update(|h| {
+                h.retain(|id| list.iter().any(|n| n.id == *id));
+                h.extend(hush);
+            });
+        }
+    });
+}
+
+/// Whether any notification has not been seen in the notification center, and whether one of
+/// those is critical.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Unseen {
+    pub any: bool,
+    pub urgent: bool,
+}
+
+pub(crate) fn unseen_in<T: Kept>(list: &[T], seen: &HashSet<SeenKey>) -> Unseen {
+    list.iter()
+        .filter(|n| !seen.contains(&n.seen_key()))
+        .fold(Unseen::default(), |u, n| Unseen {
+            any: true,
+            urgent: u.urgent || n.critical(),
+        })
+}
+
+/// What has not been seen, as it changes.
+pub fn unseen() -> Unseen {
+    let Some(server) = server() else {
+        return Unseen::default();
+    };
+    let list = server.notifications();
+    tracking().seen.with(|seen| unseen_in(&list, seen))
+}
+
+/// How many have not been seen, for `msg status`.
+pub fn unseen_count() -> usize {
+    let Some(server) = server() else {
+        return 0;
+    };
+    let list = server.notifications();
+    tracking()
+        .seen
+        .with_untracked(|seen| list.iter().filter(|n| !seen.contains(&n.seen_key())).count())
+}
+
+/// Whether one is fresh in the notification center: unseen when it opened, or come since.
+pub fn is_fresh(key: SeenKey) -> bool {
+    tracking().fresh.with(|f| f.contains(&key))
+}
+
+pub(crate) fn not_hushed<T: Kept>(popups: Vec<T>, hushed: &HashSet<u32>) -> Vec<T> {
+    popups
+        .into_iter()
+        .filter(|n| !hushed.contains(&n.seen_key().0))
+        .collect()
+}
+
+/// The pop-ups to be on the screen: the server's, less those the notification center took.
+pub fn visible_popups(server: &NotificationServer) -> Vec<Notification> {
+    let popups = server.popups();
+    tracking().hushed.with(|h| not_hushed(popups, h))
+}
+
+/// The notifications of one app, the newest first.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Group<T> {
+    pub key: String,
+    pub app: String,
+    pub items: Vec<T>,
+}
+
+/// The list by app, the group with the newest first. `list` is the newest first.
+pub(crate) fn group_by_app<T: Kept + Clone>(list: &[T]) -> Vec<Group<T>> {
+    let mut groups: Vec<Group<T>> = Vec::new();
+    for n in list {
+        match groups.iter_mut().find(|g| g.key == n.group_key()) {
+            Some(g) => g.items.push(n.clone()),
+            None => groups.push(Group {
+                key: n.group_key().to_owned(),
+                app: n.app().to_owned(),
+                items: vec![n.clone()],
+            }),
+        }
+    }
+    groups
+}
+
 pub(crate) const WIDTH: f32 = 352.0;
-/// At most this many pop up at once, the newest; the rest are in quick settings.
+/// At most this many pop up at once, the newest; the rest are in the notification center.
 const MAX_POPUPS: usize = 3;
 
 /// The cards, newest on top. Those below make room for a new one and close up after one that
@@ -53,9 +244,9 @@ pub fn popups(server: NotificationServer, region: Signal<InputRegion>) -> Div {
         })
         .child(
             for_each(
-                move || server.popups().into_iter().take(MAX_POPUPS).collect(),
+                move || visible_popups(&server).into_iter().take(MAX_POPUPS).collect(),
                 |n| n.id,
-                |n| card(n, true).mb(10.0),
+                |n| card(n, Kind::Popup).mb(10.0),
             )
             .appear()
             .enter(|s| s.opacity(0.0_f32).translate_x(WIDTH * 0.6).scale(0.9_f32))
@@ -66,7 +257,7 @@ pub fn popups(server: NotificationServer, region: Signal<InputRegion>) -> Div {
 }
 
 /// The icon of a notification: its picture, its app's icon, or a bell.
-fn icon_of(n: &Notification) -> Div {
+pub(crate) fn icon_of(n: &Notification, size: f32) -> Div {
     // `image-path` may be a file, a `file://` URL, or the name of an icon.
     let named = |name: &str| -> Option<std::path::PathBuf> {
         let name = name.strip_prefix("file://").unwrap_or(name);
@@ -89,7 +280,7 @@ fn icon_of(n: &Notification) -> Div {
                 .and_then(app_by_id)
                 .and_then(|a| app_icon(&a, 64))
         });
-    let frame = div().size(36.0).flex_none().rounded(12.0_f32).overflow_hidden();
+    let frame = div().size(size).flex_none().rounded(size / 3.0).overflow_hidden();
     if let Some(picture) = n.image.clone() {
         frame.child(
             bitmap_view(move || Some(picture.clone()))
@@ -104,20 +295,36 @@ fn icon_of(n: &Notification) -> Div {
             .items_center()
             .justify_center()
             .dyn_style(|s| s.bg(colors().secondary_container))
-            .child(sym(icons::NOTIFICATIONS, 18.0, |c| {
+            .child(sym(icons::NOTIFICATIONS, size / 2.0, |c| {
                 c.on_secondary_container
             }))
     }
 }
 
+/// Where a card is shown.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    /// Popped up at the top right.
+    Popup,
+    /// In the notification center's list.
+    Listed,
+    /// On top of a stack in the notification center: a click on it fans the stack out, which the
+    /// stack does, so it doesn't do the notification's default action.
+    StackTop,
+}
+
 /// A notification as a card: its icon, who sent it, what it says, its actions and a close button.
-pub fn card(n: Notification, popup: bool) -> Div {
+/// In the notification center, one not seen before it opened has an edge in the primary color.
+pub fn card(n: Notification, kind: Kind) -> Div {
+    let popup = kind == Kind::Popup;
+    let fresh_key = n.seen_key();
+    let fresh = move || !popup && is_fresh(fresh_key);
     let urgent = n.urgency == Urgency::Critical;
     let when = n.received();
     let app = n.app_name.clone();
     let gone = n.clone();
     let default = n.clone();
-    let has_default = n.actions.iter().any(|(k, _)| k == "default");
+    let has_default = kind != Kind::StackTop && n.actions.iter().any(|(k, _)| k == "default");
     let mut actions = div().flex().flex_row().gap(8.0_f32).pt(4.0_f32);
     let mut any_action = false;
     for (key, label) in n.actions.clone() {
@@ -174,16 +381,21 @@ pub fn card(n: Notification, popup: bool) -> Div {
                     .text_color(c.on_surface)
             } else {
                 s.bg(frosted_subcard_bg())
-                    .border_color(frosted_border())
+                    .border_color(if fresh() {
+                        c.primary.with_alpha(0.7)
+                    } else {
+                        frosted_border()
+                    })
                     .text_color(c.on_surface)
             }
         })
+        .transition_of([Prop::BorderColor], Transition::ms(300).ease_out())
         .child(
             div()
                 .flex()
                 .flex_row()
                 .gap(12.0_f32)
-                .child(icon_of(&n))
+                .child(icon_of(&n, 36.0))
                 .child(
                     div()
                         .flex()
@@ -238,107 +450,113 @@ pub fn card(n: Notification, popup: bool) -> Div {
     pressable(body, |c| c.on_surface)
 }
 
-/// The notifications that are kept, for quick settings, with a button that clears them; with none,
-/// it says so. They come in as the `order`th part of the panel.
-pub fn history(order: usize) -> Div {
-    let server = server();
-    let any = {
-        let server = server.clone();
-        memo(move || {
-            server
-                .as_ref()
-                .is_some_and(|s| !s.notifications().is_empty())
-        })
-    };
-    let clear = server.clone();
-    let list = server.clone();
-    let elsewhere = server.is_none();
-    settle_in(order, div())
-        .flex()
-        .flex_col()
-        .gap(8.0_f32)
-        .child(
-            div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(8.0_f32)
-                .h(28.0)
-                .px(6.0_f32)
-                .child(sym(icons::NOTIFICATIONS, 18.0, |c| c.primary))
-                .child(static_txt(TextStyle::TITLE_SMALL, "Notifications").flex_1())
-                .child(
-                    show(
-                        move || any.get(),
-                        move || {
-                            let clear = clear.clone();
-                            styled_button(
-                                "Clear all",
-                                ButtonStyle::text().size(ButtonSize::ExtraSmall),
-                            )
-                            .on_click(move |_| {
-                                if let Some(s) = &clear {
-                                    s.clear();
-                                }
-                            })
-                        },
-                    )
-                    .enter(|s| s.opacity(0.0_f32).scale(0.8_f32))
-                    .exit(|s| s.opacity(0.0_f32).scale(0.8_f32))
-                    .transition(overshoot(320)),
-                ),
-        )
-        .child(
-            div()
-                .relative()
-                .flex()
-                .flex_col()
-                // About three cards, with a little of the next one showing that there is more to
-                // scroll to.
-                .max_h(268.0)
-                .overflow_y_scroll()
-                .child(
-                    for_each(
-                        move || list.as_ref().map(|s| s.notifications()).unwrap_or_default(),
-                        |n| n.id,
-                        |n| card(n, false).w_full().mb(8.0),
-                    )
-                    .enter(|s| s.opacity(0.0_f32).scale(0.9_f32))
-                    .exit(|s| s.opacity(0.0_f32).translate_x(120.0_f32))
-                    .moves(emphasized(320))
-                    .transition(emphasized(300)),
-                ),
-        )
-        .child(
-            show(
-                move || !any.get(),
-                move || {
-                    let (symbol, said) = if elsewhere {
-                        (
-                            icons::NOTIFICATIONS_PAUSED,
-                            "Another app shows notifications",
-                        )
-                    } else {
-                        (icons::NOTIFICATIONS_OFF, "No notifications")
-                    };
-                    div()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .justify_center()
-                        .gap(8.0_f32)
-                        .h(64.0)
-                        .rounded(22.0_f32)
-                        .border(1.0_f32)
-                        .dyn_style(|s| s.bg(frosted_card_bg()).border_color(frosted_border()))
-                        .child(sym(symbol, 20.0, |c| c.outline))
-                        .child(
-                            static_txt(TextStyle::BODY_MEDIUM, said)
-                                .dyn_style(|s| s.text_color(colors().on_surface_variant)),
-                        )
-                },
-            )
-            .enter(|s| s.opacity(0.0_f32).scale(0.95_f32))
-            .transition(emphasized(300)),
-        )
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[derive(Clone, Debug, PartialEq)]
+    struct N {
+        id: u32,
+        received: Instant,
+        critical: bool,
+        app: &'static str,
+        entry: Option<&'static str>,
+    }
+
+    impl Kept for N {
+        fn seen_key(&self) -> SeenKey {
+            (self.id, self.received)
+        }
+        fn critical(&self) -> bool {
+            self.critical
+        }
+        fn app(&self) -> &str {
+            self.app
+        }
+        fn group_key(&self) -> &str {
+            self.entry.unwrap_or(self.app)
+        }
+    }
+
+    fn n(id: u32, at: Instant, app: &'static str) -> N {
+        N {
+            id,
+            received: at,
+            critical: false,
+            app,
+            entry: None,
+        }
+    }
+
+    #[test]
+    fn groups_follow_the_newest_and_merge_by_entry_then_name() {
+        let t = Instant::now();
+        let mut chat = n(5, t, "Vesktop");
+        chat.entry = Some("discord");
+        let mut chat_old = n(2, t, "Discord");
+        chat_old.entry = Some("discord");
+        // Newest first, as the server gives them.
+        let list = vec![chat, n(4, t, "notify-send"), n(3, t, "notify-send"), chat_old];
+        let groups = group_by_app(&list);
+        let shape: Vec<(&str, Vec<u32>)> = groups
+            .iter()
+            .map(|g| (g.key.as_str(), g.items.iter().map(|n| n.id).collect()))
+            .collect();
+        assert_eq!(
+            shape,
+            vec![("discord", vec![5, 2]), ("notify-send", vec![4, 3])]
+        );
+        // The group is named as its newest says.
+        assert_eq!(groups[0].app, "Vesktop");
+    }
+
+    #[test]
+    fn a_replaced_notification_is_unseen_again() {
+        let t = Instant::now();
+        let first = n(7, t, "app");
+        let seen: HashSet<SeenKey> = [first.seen_key()].into();
+        assert_eq!(unseen_in(&[first], &seen), Unseen::default());
+        let replaced = n(7, t + Duration::from_secs(1), "app");
+        assert_eq!(
+            unseen_in(&[replaced], &seen),
+            Unseen {
+                any: true,
+                urgent: false
+            }
+        );
+    }
+
+    #[test]
+    fn only_an_unseen_critical_one_is_urgent() {
+        let t = Instant::now();
+        let mut low_battery = n(1, t, "upower");
+        low_battery.critical = true;
+        let chat = n(2, t, "chat");
+        let seen: HashSet<SeenKey> = [low_battery.seen_key()].into();
+        let list = [chat.clone(), low_battery.clone()];
+        assert_eq!(
+            unseen_in(&list, &seen),
+            Unseen {
+                any: true,
+                urgent: false
+            }
+        );
+        assert_eq!(
+            unseen_in(&list, &HashSet::new()),
+            Unseen {
+                any: true,
+                urgent: true
+            }
+        );
+    }
+
+    #[test]
+    fn hushed_pop_ups_stay_off_the_screen() {
+        let t = Instant::now();
+        let popups = vec![n(3, t, "a"), n(2, t, "b"), n(1, t, "c")];
+        let hushed: HashSet<u32> = [2].into();
+        let ids: Vec<u32> = not_hushed(popups, &hushed).iter().map(|n| n.id).collect();
+        assert_eq!(ids, vec![3, 1]);
+    }
 }

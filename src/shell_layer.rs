@@ -226,9 +226,10 @@ pub(crate) fn open_popups<A: Adapter>(adapter: A) {
     let Some(server) = crate::notify::server() else {
         return;
     };
+    // Less those the notification center keeps off the screen.
     let any = memo({
         let server = server.clone();
-        move || !server.popups().is_empty()
+        move || !crate::notify::visible_popups(&server).is_empty()
     });
     let mounted = signal(false);
     let pending: Cell<Option<Timeout>> = Cell::new(None);
@@ -435,5 +436,33 @@ mod tests {
         );
         owner.dispose();
         assert_eq!(recording.active_count(), 0);
+    }
+
+    #[test]
+    fn the_two_status_panels_have_layers_of_their_own() {
+        reset_settings();
+        panels::close();
+        let recording = Recording::default();
+        let output = output("DP-1");
+        let ((), owner) = create_root(|| {
+            install_panels(output.clone(), recording.clone());
+            panels::open("DP-1", Panel::NotificationCenter);
+            panels::open("DP-1", Panel::ControlCenter);
+        });
+        let namespaces: Vec<String> = recording
+            .records
+            .borrow()
+            .iter()
+            .map(|r| r.request.namespace.clone())
+            .collect();
+        assert_eq!(
+            namespaces,
+            [
+                "shoji-bar-4-notification-center",
+                "shoji-bar-4-control-center"
+            ]
+        );
+        panels::close();
+        owner.dispose();
     }
 }

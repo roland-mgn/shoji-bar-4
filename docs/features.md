@@ -9,7 +9,8 @@ Floating islands along the top, left or right. **Settings → Bar position** mov
 - **Active window**: on the top bar, its icon and title. A new window, or a new title, comes up from below as the last one goes up, and the island follows its width on a spring, however fast they change. A title wider than the island for the moment fades out at its edge. A few characters changing in one place (a spinner like Claude Code's, a counter, a clock) change where they are, without the title coming up again. A vertical bar shows the application icon only.
 - **Clock**: the digits roll as they change, and hovering changes Roboto Flex's weight. A vertical bar stacks hours, minutes and optional seconds, with AM/PM for 12-hour time; the date stays on the top bar.
 - **Now playing** (a dancing equalizer): a click opens the player under the top bar or beside a vertical bar, a middle click pauses or plays. The vertical island omits the title.
-- **Tray**, network, Bluetooth, volume and battery. Tray menus open beside a vertical bar. Tray icons are resolved from absolute files, application-provided icon directories or the desktop icon theme, with supplied pixmaps and title initials as fallbacks.
+- **Notification bell**: opens the [notification center](#notification-center). A dot on it means something came that the notification center hasn't shown yet.
+- **Tray**, network, Bluetooth, volume and battery. A click on network, Bluetooth, volume and battery opens the [Control Center](#control-center). Tray menus open beside a vertical bar. Tray icons are resolved from absolute files, application-provided icon directories or the desktop icon theme, with supplied pixmaps and title initials as fallbacks.
 
 ## Dock
 
@@ -21,9 +22,11 @@ The icon under the pointer lifts a little and shows its name.
 - Dots underneath show how many windows an app has and which one is focused.
 - Right-click menu: new window, desktop actions, pin, close.
 
-## Quick settings
+## Control Center
 
-- **Tiles**: round off and change color when on.
+It opens from the network, Bluetooth, volume and battery pill (`Super+C` with ShojiWM's default config).
+
+- **Tiles**: Internet, Bluetooth, Theme, Power mode, Microphone and Display, in pairs. They round off and change color when on.
 - **Sliders** for volume and brightness.
 - **Power menu**: Lock, Sleep, Log out, Restart, Shut down.
   - Log out (`shoji_wm --quit`), Restart and Shut down ask first, in a dialog in the middle of the screen over a blurred veil like the launcher's.
@@ -34,7 +37,6 @@ The icon under the pointer lifts a little and shows its name.
   - The time until empty or full, and the clock time it will be.
   - A state pill (charging, on battery, full, not charging), power draw, health and charge cycles.
   - Light flows through the battery while it charges.
-- **Notifications**: always shown, with "No notifications" when there are none.
 - **Settings page**, behind the gear (or the user picture):
   - **User picture**: a copy of the one you pick is kept in `$XDG_STATE_HOME/shoji-bar-4/`. Without one, `~/.face.icon`, `~/.face` or AccountsService's picture is used. Picking one needs zenity.
   - **Style and color**: wallpaper, seed color, scheme variant, and light, auto or dark.
@@ -94,7 +96,7 @@ It covers every screen with `ext-session-lock`.
 - **Right password**: everything grows as it fades, the veil lifts, and the desktop with the same wallpaper is back.
 - **Keys**: Escape or Ctrl+U clears the field, and Backspace removes one character.
 - **Checking**: the password goes to PAM (the `login` service, `pam_authenticate` only) on a thread of its own.
-- **When it locks**: on `shoji-bar-4 msg lock`, on logind's Lock (`loginctl lock-session`, or Lock in the quick settings power menu), and before sleep. Nothing outside the lock screen can unlock it.
+- **When it locks**: on `shoji-bar-4 msg lock`, on logind's Lock (`loginctl lock-session`, or Lock in the Control Center's power menu), and before sleep. Nothing outside the lock screen can unlock it.
 - **If the shell dies while locked**: ShojiWM stays locked. Start another locker (`swaylock`, ...) in the same session from a TTY; it takes over the lock and can unlock it.
 - **faillock**: with Arch's default settings, three wrong passwords in 15 minutes lock the account for 10 minutes, even against the right one.
 
@@ -103,8 +105,26 @@ It covers every screen with `ext-session-lock`.
 They work when the shell can become the notification daemon.
 
 - Cards slide in at the top right on a spring.
-- The history stays in the quick settings.
-- Do not disturb.
+- The history stays in the notification center.
+
+## Notification center
+
+It opens under the bell on the bar (beside it on a vertical bar), or with `Super+N`.
+
+- **The bell**:
+  - **Dot**: shown when something came that the notification center hasn't shown yet, even while not to be disturbed. It turns red when one of those is urgent.
+  - **Clearing the dot**: opening the notification center clears it. Closing those notifications from their pop-ups (×) does too.
+  - **Do not disturb**: while it is on, the bell is crossed out.
+  - **Clicks**: a middle click turns Do not disturb on or off. A right click asks whether to clear them all, with a ✓ to do it.
+  - **Another program showing notifications**: the bell is dimmed, and the panel says so.
+- **Do not disturb**: a switch at the top. While it is on, only urgent notifications pop up.
+- **By app**:
+  - An app with one notification shows its card.
+  - An app with more shows them as a stack, the newest on top and the next ones peeking out under it. A click fans the stack out, and the chevron gathers it again. × clears that app's notifications.
+  - Stacks are gathered again each time the panel opens.
+- **What's new**: the notifications that hadn't been seen when it opened, and those that come while it's open, have an edge in the primary color for that time.
+- **Pop-ups**: while it is open, the pop-ups go away and new ones come only into the list.
+- **Size**: it grows with what is in it, up to three quarters of the screen's height, and then scrolls.
 
 ## OSD
 

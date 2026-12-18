@@ -3,7 +3,8 @@
 //!
 //! ```text
 //! shoji-bar-4 msg toggle launcher [OUTPUT]
-//! shoji-bar-4 msg toggle quick-settings [OUTPUT]
+//! shoji-bar-4 msg toggle control-center [OUTPUT]   (or quick-settings)
+//! shoji-bar-4 msg toggle notification-center [OUTPUT]
 //! shoji-bar-4 msg toggle display [OUTPUT]
 //! shoji-bar-4 msg toggle wallpaper [OUTPUT]
 //! shoji-bar-4 msg toggle calendar [OUTPUT]
@@ -114,7 +115,12 @@ fn status() -> String {
         .current()
         .map_or("none".into(), |p| format!("{:?}", p.status));
     let notifications = crate::notify::server().map_or("off".into(), |s| {
-        format!("{}/{}", s.popups().len(), s.notifications().len())
+        format!(
+            "{}/{} unseen={}",
+            crate::notify::visible_popups(&s).len(),
+            s.notifications().len(),
+            crate::notify::unseen_count()
+        )
     });
     format!(
         "panel={panel} ticking={} media={playing} popups/notifications={notifications} \
@@ -145,9 +151,9 @@ fn run(line: &str) -> Result<String, String> {
                 .or_else(focused_output)
                 .ok_or("no output")?;
             if words[0] == "toggle" {
-                crate::quick_settings::toggle_at(&output, crate::quick_settings::Page::Settings);
+                crate::control_center::toggle_at(&output, crate::control_center::Page::Settings);
             } else {
-                crate::quick_settings::open_at_output(&output, crate::quick_settings::Page::Settings);
+                crate::control_center::open_at_output(&output, crate::control_center::Page::Settings);
             }
             Ok(String::new())
         }
@@ -158,9 +164,9 @@ fn run(line: &str) -> Result<String, String> {
                 .or_else(focused_output)
                 .ok_or("no output")?;
             if words[0] == "toggle" {
-                crate::quick_settings::toggle_at(&output, crate::quick_settings::Page::Display);
+                crate::control_center::toggle_at(&output, crate::control_center::Page::Display);
             } else {
-                crate::quick_settings::open_at_output(&output, crate::quick_settings::Page::Display);
+                crate::control_center::open_at_output(&output, crate::control_center::Page::Display);
             }
             Ok(String::new())
         }

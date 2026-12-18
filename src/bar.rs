@@ -1,6 +1,6 @@
 //! The bar along an edge of every output: the launcher and the workspaces at the start, the window
-//! with the keyboard and the clock in the middle, and what is playing, the tray and the state of the
-//! system at the end. Each group floats in an island of its own, on a pane of frosted glass that is
+//! with the keyboard and the clock in the middle, and what is playing, the tray, the notifications'
+//! bell and the state of the system at the end. Each group floats in an island of its own, on a pane of frosted glass that is
 //! all of the bar. Vertical bars use compact icons and stack the clock.
 
 use crate::appinfo::{app_id_icon, tray_icon_image};
@@ -12,7 +12,7 @@ use crate::ui::*;
 use anti_webui::prelude::*;
 use anti_webui::shell::prelude::*;
 use anti_webui::shell::{BatteryState, Connectivity, MenuToggle, TrayMenuItem};
-use crate::menu::{CrystalMenuItem, CrystalMenuStyle, crystal_item, crystal_menu};
+use crate::menu::{CrystalMenuItem, CrystalMenuStyle, crystal_item, crystal_menu, crystal_menu_fn};
 use anti_webui_md3e::icons;
 use anti_webui_md3e::motion::{fast_spatial, slow_spatial};
 use std::cell::{Cell, RefCell};
@@ -77,6 +77,7 @@ pub fn view(output: Output, at: BarPlacement) -> Div {
             trailing
                 .child(media_island(output.clone(), at))
                 .child(tray_island(at))
+                .child(bell_island(output.clone(), at))
                 .child(status_island(output, at)),
         )
 }
@@ -1042,7 +1043,153 @@ const BAR_TEXT: TextStyle = TextStyle {
     weight: 500,
 };
 
-/// Network, Bluetooth, sound and battery at a glance; a click opens quick settings.
+/// The bell, round like the launcher's button: a dot on it when something came that the
+/// notification center hasn't shown yet, in the error color when one of those is urgent, and
+/// crossed out while not to be disturbed. A click opens the notification center under it, a middle
+/// click turns Do not disturb on or off, and a right click asks whether to clear them all. When
+/// another program shows the notifications it is dimmed, and its panel says so.
+fn bell_island(output: Output, at: BarPlacement) -> Div {
+    let side = if at.is_vertical() {
+        VERTICAL_ISLAND
+    } else {
+        ISLAND
+    };
+    let server = crate::notify::server();
+    let available = server.is_some();
+    let dnd = memo({
+        let server = server.clone();
+        move || server.as_ref().is_some_and(|s| s.do_not_disturb())
+    });
+    let count = memo({
+        let server = server.clone();
+        move || server.as_ref().map_or(0, |s| s.notifications().len())
+    });
+    let unseen = memo(crate::notify::unseen);
+    let open = memo({
+        let output = output.clone();
+        move || is_open(&output, Panel::NotificationCenter)
+    });
+    let asking = signal(false);
+    let here = node_ref();
+    let dot = show(
+        move || unseen.get().any,
+        move || {
+            div()
+                .absolute()
+                .top(-1.0)
+                .right(-1.0)
+                .size(7.0)
+                .rounded(3.5_f32)
+                .dyn_style(move |s| {
+                    let c = colors();
+                    s.bg(if unseen.get().urgent { c.error } else { c.primary })
+                })
+        },
+    )
+    .appear()
+    .enter(|s| s.opacity(0.0_f32).scale(0.0_f32))
+    .exit(|s| s.opacity(0.0_f32).scale(0.0_f32))
+    .transition(overshoot(360));
+    let bell = div()
+        .relative()
+        .size(16.0)
+        .flex_none()
+        .child(dyn_sym(
+            move || {
+                if dnd.get() {
+                    icons::NOTIFICATIONS_OFF
+                } else {
+                    icons::NOTIFICATIONS
+                }
+            },
+            16.0,
+            move |c| {
+                if open.get() {
+                    c.on_primary_container
+                } else {
+                    c.on_surface_variant
+                }
+            },
+        ))
+        .child(dot);
+    let clear = server.clone();
+    let question = crystal_menu_fn(
+        move || asking.get(),
+        move || asking.set(false),
+        move || {
+            let n = untrack(|| count.get());
+            let clear = clear.clone();
+            vec![
+                vec![
+                    crystal_item(if n == 1 {
+                        "Clear 1 notification?".to_owned()
+                    } else {
+                        format!("Clear {n} notifications?")
+                    })
+                    .icon(icons::CLEAR_ALL)
+                    .disabled_when(|| true),
+                ],
+                vec![
+                    crystal_item("Clear all")
+                        .icon(icons::CHECK)
+                        .on_click(move || {
+                            if let Some(s) = &clear {
+                                s.clear();
+                            }
+                        }),
+                ],
+            ]
+        },
+        CrystalMenuStyle::new().placement(match at.side() {
+            PanelSide::Below => Placement::BelowCenter,
+            PanelSide::Left => Placement::RightStart,
+            PanelSide::Right => Placement::LeftStart,
+        }),
+    );
+    let content = bar_island(at)
+        .size(side)
+        .justify_center()
+        .node_ref(here)
+        .on_click(move |_| {
+            if let Some(r) = here.logical_rect() {
+                crate::panels::toggle_at(
+                    &output,
+                    Panel::NotificationCenter,
+                    AnchorPoint {
+                        x: r.x + r.width / 2.0,
+                        y: r.y + r.height / 2.0,
+                    },
+                );
+            } else {
+                toggle(&output, Panel::NotificationCenter);
+            }
+        })
+        .on_aux_click(move |e| {
+            if e.button == Some(PointerButton::Middle)
+                && let Some(s) = crate::notify::server()
+            {
+                s.set_do_not_disturb(!s.do_not_disturb());
+            }
+        })
+        .on_pointer_down(move |e| {
+            if e.button == Some(PointerButton::Secondary) && untrack(|| count.get()) > 0 {
+                asking.set(true);
+            }
+        })
+        .dyn_style(move |s| {
+            let s = if open.get() {
+                s.bg(colors().primary_container)
+            } else {
+                s
+            };
+            s.opacity(if available { 1.0 } else { 0.45_f32 })
+        })
+        .child(bell)
+        .child(question);
+    pressable(content, |c| c.on_surface)
+}
+
+/// Network, Bluetooth, sound and battery at a glance; a click opens the Control Center.
 fn status_island(output: Output, at: BarPlacement) -> Div {
     let vertical = at.is_vertical();
     let net = network();
@@ -1051,7 +1198,7 @@ fn status_island(output: Output, at: BarPlacement) -> Div {
     let b = battery();
     let open = memo({
         let output = output.clone();
-        move || is_open(&output, Panel::QuickSettings)
+        move || is_open(&output, Panel::ControlCenter)
     });
     let color = move |c: &anti_webui_md3e::ColorScheme| c.on_surface_variant;
     let content = if vertical {
@@ -1060,7 +1207,7 @@ fn status_island(output: Output, at: BarPlacement) -> Div {
         bar_island(at).px(10.0_f32).gap(8.0_f32)
     };
     let content = content
-        .on_click(move |_| toggle(&output, Panel::QuickSettings))
+        .on_click(move |_| toggle(&output, Panel::ControlCenter))
         .dyn_style(move |s| {
             if open.get() {
                 s.bg(colors().primary_container)

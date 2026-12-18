@@ -2,7 +2,7 @@
 //! settles from a slight zoom; the colors of the shell can come from it.
 
 use crate::menu::{CrystalMenuItem, CrystalMenuStyle, crystal_item, crystal_menu_at};
-use crate::quick_settings::{Page, open_at_output};
+use crate::control_center::{Page, open_at_output};
 use crate::settings::{ThemeMode, settings};
 use anti_webui::core::geometry::RectI;
 use anti_webui::prelude::*;
@@ -11,7 +11,7 @@ use anti_webui_md3e::icons;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
-/// Where the pictures offered in quick settings are.
+/// Where the pictures offered in the Control Center are.
 pub fn directory() -> PathBuf {
     std::env::var_os("HOME")
         .map(PathBuf::from)

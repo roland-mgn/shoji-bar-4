@@ -2,7 +2,7 @@
 //! title, a wavy seek bar that can be clicked or dragged, the times, and the buttons.
 
 use crate::panels::close;
-use crate::placement::{AnchorPoint, BarPlacement};
+use crate::placement::{AnchorPoint, BarPlacement, PANEL_EDGE as EDGE, anchored_start};
 use crate::theme::{
     TextStyle, colors, frosted_border, frosted_card_bg, frosted_panel_bg, frosted_panel_shadows,
 };
@@ -19,8 +19,6 @@ use url::Url;
 
 /// The panel's, with the card of what is playing inside it.
 const WIDTH: f32 = 392.0;
-/// How far the panel keeps from the sides of the output.
-const EDGE: f32 = 14.0;
 /// How tall the place that takes the pointer around the seek bar is.
 const SEEK_H: f32 = 28.0;
 
@@ -133,14 +131,14 @@ pub fn panel(output: Output, anchor: Option<AnchorPoint>, at: BarPlacement) -> D
     let (x, y) = anchor
         .map(|a| (a.x, a.y))
         .unwrap_or((width - EDGE - WIDTH / 2.0, height / 2.0));
-    let left = (x - WIDTH / 2.0).clamp(EDGE, (width - WIDTH - EDGE).max(EDGE));
+    let left = anchored_start(x, WIDTH, width);
     let top = signal(y);
     let panel = div().w(WIDTH);
     let panel = if at.is_vertical() {
         panel
             .dyn_style(move |s| s.mt(top.get()))
             .on_resized(move |_, h| {
-                top.set((y - h / 2.0).clamp(EDGE, (height - h - EDGE).max(EDGE)));
+                top.set(anchored_start(y, h, height));
             })
     } else {
         panel.ml(left)

@@ -49,8 +49,8 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
         "title" if at.is_vertical() => (80.0, 80.0),
         "title" => (480.0, placement::HEIGHT as f32),
         "dock" => (900.0, 136.0),
-        "launcher" | "quick-settings" | "calendar" | "clipboard" | "media" | "power" | "lock"
-        | "source-pick" => (1600.0, 1000.0),
+        "launcher" | "control-center" | "quick-settings" | "notification-center" | "calendar"
+        | "clipboard" | "media" | "power" | "lock" | "source-pick" => (1600.0, 1000.0),
         _ => (800.0, 600.0),
     };
     let lw: f32 = opt("--width")
@@ -216,7 +216,8 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
             },
             "dock" => crate::dock::view(output, signal(InputRegion::Full)),
             "lock" => crate::lock::view(output),
-            "launcher" | "quick-settings" | "calendar" | "clipboard" | "media" | "power" => {
+            "launcher" | "control-center" | "quick-settings" | "notification-center"
+            | "calendar" | "clipboard" | "media" | "power" => {
                 let panel = crate::panels::Panel::from_name(&part).unwrap();
                 crate::panels::view(output, panel)
             }

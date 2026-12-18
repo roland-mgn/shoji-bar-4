@@ -1,8 +1,8 @@
-//! The battery in quick settings: how full it is, as a battery that fills and a number that rolls,
+//! The battery in the Control Center: how full it is, as a battery that fills and a number that rolls,
 //! how long until it is empty or full and about when that is, and how it is doing: the power going
 //! in or out, its health and how many times it has been charged through.
 
-use crate::quick_settings::section;
+use crate::control_center::section;
 use crate::settings::settings;
 use crate::theme::{TextStyle, colors, frosted_border, frosted_nested_bg};
 use crate::ui::*;

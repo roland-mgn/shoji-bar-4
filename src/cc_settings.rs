@@ -1,8 +1,8 @@
-//! The settings of the shell, a page of quick settings behind its gear: who is here and their
+//! The settings of the shell, a page of the Control Center behind its gear: who is here and their
 //! picture, the colors, and the clock.
 
-use crate::qs_pages::header;
-use crate::quick_settings::{Page, open_at, section};
+use crate::cc_pages::header;
+use crate::control_center::{Page, open_at, section};
 use crate::settings::{BarPosition, settings};
 use crate::theme::{TextStyle, colors};
 use crate::ui::*;
