@@ -272,7 +272,7 @@ fn header() -> Div {
                         ),
                 )
                 .child(
-                    icon_btn(icons::SETTINGS, 34.0, |c| c.on_surface_variant)
+                    icon_btn(icons::SETTINGS, 34.0, |c| c.on_surface)
                         .on_click(|_| go(Page::Settings)),
                 )
                 .child(power_button(power_open)),
@@ -405,7 +405,7 @@ fn power_button(open: Signal<bool>) -> Div {
                     }
                 },
                 18.0,
-                |c| c.on_surface_variant,
+                |c| c.on_surface,
             )),
         |c| c.on_surface,
     )
@@ -798,14 +798,14 @@ fn sliders() -> Div {
                                 _ => icons::VOLUME_UP,
                             },
                             18.0,
-                            |c| c.on_surface_variant,
+                            |c| c.on_surface,
                         )),
                     |c| c.on_surface,
                 ),
                 styled_slider(volume, style()),
             )
             .child(
-                icon_btn(icons::CHEVRON_RIGHT, 32.0, |c| c.on_surface_variant)
+                icon_btn(icons::CHEVRON_RIGHT, 32.0, |c| c.on_surface)
                     .on_click(|_| go(Page::Sound)),
             ),
         )
@@ -819,7 +819,7 @@ fn sliders() -> Div {
                         .items_center()
                         .justify_center()
                         .flex_none()
-                        .child(sym(icons::BRIGHTNESS_6, 18.0, |c| c.on_surface_variant)),
+                        .child(sym(icons::BRIGHTNESS_6, 18.0, |c| c.on_surface)),
                     styled_slider(brightness, style()),
                 )
                 // As wide as the way to the sound page above it, for the sliders to line up.

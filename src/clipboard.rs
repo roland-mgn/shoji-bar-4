@@ -362,7 +362,7 @@ pub fn panel(output: Output) -> Div {
         .rounded(23.0_f32)
         .border(1.0_f32)
         .dyn_style(|s| s.bg(frosted_subcard_bg()).border_color(frosted_border()))
-        .child(sym(icons::SEARCH, 20.0, |c| c.on_surface_variant))
+        .child(sym(icons::SEARCH, 20.0, |c| c.on_surface))
         .child(
             TextStyle::BODY_MEDIUM
                 .apply(text_input())
@@ -395,7 +395,7 @@ pub fn panel(output: Output) -> Div {
         .child(show(
             move || !query.with(String::is_empty),
             move || {
-                icon_btn(icons::CLOSE, 30.0, |c| c.on_surface_variant)
+                icon_btn(icons::CLOSE, 30.0, |c| c.on_surface)
                     .on_click(move |_| query.set(String::new()))
             },
         ));
@@ -685,7 +685,7 @@ fn row(
                 .child(leading)
                 .child(text)
                 .child(
-                    icon_btn(icons::CLOSE, 32.0, |c| c.on_surface_variant)
+                    icon_btn(icons::CLOSE, 32.0, |c| c.on_surface)
                         .on_click(move |e| {
                             e.stop_propagation();
                             forget(&forget_entry);

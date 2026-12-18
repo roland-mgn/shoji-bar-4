@@ -508,7 +508,7 @@ fn schedule() -> Div {
                 .flex_row()
                 .items_center()
                 .gap(8.0_f32)
-                .child(sym(icons::SCHEDULE, 18.0, |c| c.on_surface_variant))
+                .child(sym(icons::SCHEDULE, 18.0, |c| c.on_surface))
                 .child(static_txt(crate::theme::TextStyle::LABEL_LARGE, "Light mode")),
         )
         .child(
@@ -535,7 +535,7 @@ fn slider_row(
         .flex_row()
         .items_center()
         .gap(10.0_f32)
-        .child(sym(symbol, 18.0, |c| c.on_surface_variant))
+        .child(sym(symbol, 18.0, |c| c.on_surface))
         .child(
             static_txt(crate::theme::TextStyle::LABEL_LARGE, name)
                 .w(48.0)

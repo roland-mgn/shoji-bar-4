@@ -225,12 +225,12 @@ fn month_view() -> Div {
         .items_center()
         .w(GRID_W)
         .child(
-            icon_btn(icons::CHEVRON_LEFT, 32.0, |c| c.on_surface_variant)
+            icon_btn(icons::CHEVRON_LEFT, 32.0, |c| c.on_surface)
                 .on_click(move |_| shown.update(|m| *m -= 1)),
         )
         .child(name)
         .child(
-            icon_btn(icons::CHEVRON_RIGHT, 32.0, |c| c.on_surface_variant)
+            icon_btn(icons::CHEVRON_RIGHT, 32.0, |c| c.on_surface)
                 .on_click(move |_| shown.update(|m| *m += 1)),
         );
 

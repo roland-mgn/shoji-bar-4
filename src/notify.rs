@@ -433,7 +433,7 @@ pub fn card(n: Notification, kind: Kind) -> Div {
                         ),
                 )
                 .child(
-                    icon_btn(icons::CLOSE, 28.0, |c| c.on_surface_variant)
+                    icon_btn(icons::CLOSE, 28.0, |c| c.on_surface)
                         .on_click(move |e| {
                             e.stop_propagation();
                             gone.dismiss();

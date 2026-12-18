@@ -140,7 +140,7 @@ fn nothing(symbol: &'static Symbol, text: impl Fn() -> String + 'static) -> Div 
         .items_center()
         .gap(8.0_f32)
         .py(18.0_f32)
-        .child(sym(symbol, 32.0, |c| c.on_surface_variant))
+        .child(sym(symbol, 32.0, |c| c.on_surface))
         .child(
             txt(TextStyle::BODY_MEDIUM, text)
                 .dyn_style(|s| s.text_color(colors().on_surface_variant)),
@@ -302,7 +302,7 @@ pub fn wifi_page() -> Div {
                 .child(show(
                     move || on.get(),
                     move || {
-                        icon_btn(icons::REFRESH, 36.0, |c| c.on_surface_variant)
+                        icon_btn(icons::REFRESH, 36.0, |c| c.on_surface)
                             .on_click(move |_| w.scan())
                     },
                 ))
@@ -347,7 +347,7 @@ pub fn wifi_page() -> Div {
                         }
                     },
                     || true,
-                    icon_btn(icons::LINK_OFF, 36.0, |c| c.on_surface_variant)
+                    icon_btn(icons::LINK_OFF, 36.0, |c| c.on_surface)
                         .on_click(move |_| drop(net.disconnect())),
                 ))
             },
@@ -728,7 +728,7 @@ fn device_row(b: Bt, address: String) -> Div {
                 move || paired() && !busy.get(),
                 move || {
                     let address = forgotten.clone();
-                    icon_btn(icons::DELETE, 34.0, |c| c.on_surface_variant).on_click(move |e| {
+                    icon_btn(icons::DELETE, 34.0, |c| c.on_surface).on_click(move |e| {
                         e.stop_propagation();
                         b.forget(address.clone());
                     })
@@ -862,7 +862,7 @@ pub fn sound_page() -> Div {
                             (false, false) => icons::VOLUME_UP,
                         },
                         18.0,
-                        |c| c.on_surface_variant,
+                        |c| c.on_surface,
                     )),
                 |c| c.on_surface,
             ))
@@ -941,7 +941,7 @@ fn stream_row(id: u32) -> Div {
         .py(4.0_f32)
         .child(dyn_view(move || match icon.get() {
             Some(path) => img(path).size(28.0).flex_none().into_view(),
-            None => sym(icons::GRAPHIC_EQ, 22.0, |c| c.on_surface_variant)
+            None => sym(icons::GRAPHIC_EQ, 22.0, |c| c.on_surface)
                 .size(28.0)
                 .into_view(),
         }))

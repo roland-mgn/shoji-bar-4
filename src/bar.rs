@@ -1107,7 +1107,7 @@ fn bell_island(output: Output, at: BarPlacement) -> Div {
                 if open.get() {
                     c.on_primary_container
                 } else {
-                    c.on_surface_variant
+                    c.on_surface
                 }
             },
         ))
@@ -1200,7 +1200,7 @@ fn status_island(output: Output, at: BarPlacement) -> Div {
         let output = output.clone();
         move || is_open(&output, Panel::ControlCenter)
     });
-    let color = move |c: &anti_webui_md3e::ColorScheme| c.on_surface_variant;
+    let color = move |c: &anti_webui_md3e::ColorScheme| c.on_surface;
     let content = if vertical {
         bar_island(at).py(10.0_f32).gap(7.0_f32)
     } else {

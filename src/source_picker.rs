@@ -670,7 +670,7 @@ fn icon(source: &Source) -> Div {
         .flatten()
     {
         Some(path) => frame.child(img(path).object_fit(ObjectFit::Contain).size(32.0)),
-        None => frame.child(sym(symbol, 28.0, |c| c.on_surface_variant)),
+        None => frame.child(sym(symbol, 28.0, |c| c.on_surface)),
     }
 }
 

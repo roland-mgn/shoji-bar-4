@@ -147,7 +147,7 @@ fn do_not_disturb(server: Option<NotificationServer>) -> Div {
                 }
             },
             20.0,
-            |c| c.on_surface_variant,
+            |c| c.on_surface,
         ))
         .child(
             div()
@@ -227,7 +227,7 @@ fn list(
                         .rounded(22.0_f32)
                         .border(1.0_f32)
                         .dyn_style(|s| s.bg(frosted_card_bg()).border_color(frosted_border()))
-                        .child(sym(symbol, 20.0, |c| c.outline))
+                        .child(sym(symbol, 20.0, |c| c.on_surface_variant))
                         .child(
                             static_txt(TextStyle::BODY_MEDIUM, said)
                                 .dyn_style(|s| s.text_color(colors().on_surface_variant)),
@@ -352,13 +352,13 @@ fn stack_header(
             .overflow_hidden(),
         )
         .child(
-            icon_btn(icons::EXPAND_MORE, 28.0, |c| c.on_surface_variant)
+            icon_btn(icons::EXPAND_MORE, 28.0, |c| c.on_surface)
                 .on_click(move |_| set_open(!untrack(|| open.get())))
                 .dyn_style(move |s| s.rotate(if open.get() { 180.0_f32 } else { 0.0_f32 }))
                 .transition_of([Prop::Rotate], emphasized(300)),
         )
         .child(
-            icon_btn(icons::CLOSE, 28.0, |c| c.on_surface_variant).on_click(move |_| {
+            icon_btn(icons::CLOSE, 28.0, |c| c.on_surface).on_click(move |_| {
                 if let Some(server) = server() {
                     for n in untrack(|| items.get()) {
                         server.remove(n.id);
