@@ -4,7 +4,7 @@
 //! Each toolkit gets a file of its own that this writes whenever the setting changes:
 //! `shoji-scrollbars.css` next to each `gtk.css` and `qss/shoji-scrollbars.qss` in each qt*ct
 //! folder. The file is empty when the scroll bars are shown. It is hooked in once: an `@import` at
-//! the top of `gtk.css`, and a path in qt*ct's `style_sheets`. The apps read them as they start.
+//! the top of `gtk.css`, and a path in qt*ct's `stylesheets`. The apps read them as they start.
 //! Chromium and Electron apps draw their own scroll bars and are left as they are.
 
 use crate::settings::settings;
@@ -29,9 +29,12 @@ scrollbar * {
 }
 ";
 
+/// 1px and see-through rather than 0px: Qt counts a bar with no width as not visible, and Dolphin's
+/// file view passes scrolling through its bar, so it would stop scrolling altogether.
 const QSS_HIDDEN: &str = "\
-QScrollBar:vertical { width: 0px; margin: 0px; border: none; background: transparent; }
-QScrollBar:horizontal { height: 0px; margin: 0px; border: none; background: transparent; }
+QScrollBar:vertical { width: 1px; margin: 0px; border: none; background: transparent; }
+QScrollBar:horizontal { height: 1px; margin: 0px; border: none; background: transparent; }
+QScrollBar::handle, QScrollBar::add-line, QScrollBar::sub-line, QScrollBar::add-page, QScrollBar::sub-page { border: none; background: transparent; }
 ";
 
 /// Writes the files whenever the setting changes, for as long as the shell runs. Call once, from
@@ -100,7 +103,7 @@ fn with_gtk_import(text: &str) -> Option<String> {
     Some(format!("@import '{GTK_FILE}';\n{text}"))
 }
 
-/// Adds the file to qt*ct's `style_sheets`, in `[Appearance]`.
+/// Adds the file to qt*ct's `stylesheets`, in `[Interface]`.
 fn hook_qt(conf: &Path, qss: &Path) {
     let Ok(text) = std::fs::read_to_string(conf) else {
         return;
@@ -112,15 +115,15 @@ fn hook_qt(conf: &Path, qss: &Path) {
 
 fn with_style_sheet(text: &str, qss: &str) -> Option<String> {
     let mut lines: Vec<String> = text.lines().map(String::from).collect();
-    let Some(start) = lines.iter().position(|l| l.trim() == "[Appearance]") else {
+    let Some(start) = lines.iter().position(|l| l.trim() == "[Interface]") else {
         let sep = if text.is_empty() || text.ends_with('\n') { "" } else { "\n" };
-        return Some(format!("{text}{sep}\n[Appearance]\nstyle_sheets={qss}\n"));
+        return Some(format!("{text}{sep}\n[Interface]\nstylesheets={qss}\n"));
     };
     let end = lines[start + 1..]
         .iter()
         .position(|l| l.trim_start().starts_with('['))
         .map_or(lines.len(), |i| start + 1 + i);
-    match (start + 1..end).find(|&i| lines[i].trim_start().starts_with("style_sheets=")) {
+    match (start + 1..end).find(|&i| lines[i].trim_start().starts_with("stylesheets=")) {
         Some(i) => {
             if lines[i].split(['=', ',']).any(|p| p.trim() == qss) {
                 return None;
@@ -132,7 +135,7 @@ fn with_style_sheet(text: &str, qss: &str) -> Option<String> {
             };
             lines[i] = joined;
         }
-        None => lines.insert(start + 1, format!("style_sheets={qss}")),
+        None => lines.insert(start + 1, format!("stylesheets={qss}")),
     }
     let mut out = lines.join("\n");
     if text.ends_with('\n') {
@@ -154,18 +157,18 @@ mod tests {
 
     #[test]
     fn the_style_sheet_joins_those_there_once() {
-        let conf = "[Appearance]\nstyle=Fusion\nstyle_sheets=/a.qss\n\n[Fonts]\nx=1\n";
+        let conf = "[Interface]\nstylesheets=/a.qss\n\n[Fonts]\nx=1\n";
         let once = with_style_sheet(conf, "/b.qss").unwrap();
-        assert!(once.contains("style_sheets=/a.qss, /b.qss\n"));
+        assert!(once.contains("stylesheets=/a.qss, /b.qss\n"));
         assert!(once.ends_with("[Fonts]\nx=1\n"));
         assert_eq!(with_style_sheet(&once, "/b.qss"), None);
     }
 
     #[test]
     fn the_style_sheet_goes_in_its_section() {
-        let conf = "[Appearance]\nstyle=kvantum\n\n[Fonts]\nx=1\n";
+        let conf = "[Appearance]\nstyle=kvantum\n\n[Interface]\nx=1\n";
         let once = with_style_sheet(conf, "/b.qss").unwrap();
-        assert_eq!(once, "[Appearance]\nstyle_sheets=/b.qss\nstyle=kvantum\n\n[Fonts]\nx=1\n");
+        assert_eq!(once, "[Appearance]\nstyle=kvantum\n\n[Interface]\nstylesheets=/b.qss\nx=1\n");
     }
 
     #[test]
@@ -181,7 +184,7 @@ mod tests {
         let css = std::fs::read_to_string(c.join("gtk-4.0").join(GTK_FILE)).unwrap();
         assert!(css.contains("opacity: 0"));
         let qss = std::fs::read_to_string(c.join("qt6ct/qss").join(QSS_FILE)).unwrap();
-        assert!(qss.contains("width: 0px"));
+        assert!(qss.contains("width: 1px"));
         assert!(std::fs::read_to_string(c.join("qt6ct/qt6ct.conf")).unwrap().contains(QSS_FILE));
         // Toolkits that aren't set up are left alone.
         assert!(!c.join("gtk-3.0").exists());
