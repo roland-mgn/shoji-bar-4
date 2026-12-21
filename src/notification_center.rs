@@ -33,15 +33,7 @@ pub fn panel(output: Output, anchor: Option<AnchorPoint>, at: BarPlacement) -> D
     let tallest = height * 0.75;
     let (x, y) = anchor.map(|a| (a.x, a.y)).unwrap_or((width, height));
     let server = server();
-    let groups = memo({
-        let server = server.clone();
-        move || {
-            server
-                .as_ref()
-                .map(|s| group_by_app(&s.notifications()))
-                .unwrap_or_default()
-        }
-    });
+    let groups = memo(|| group_by_app(&crate::notify::notifications()));
     let any = memo(move || groups.with(|g| !g.is_empty()));
     // Which stacks are fanned out, for this time the panel is open.
     let expanded = signal(HashSet::<String>::new());
@@ -76,7 +68,7 @@ pub fn panel(output: Output, anchor: Option<AnchorPoint>, at: BarPlacement) -> D
                 .flex_col()
                 .gap(12.0_f32)
                 .on_resized(move |_, h| top_height.set(h))
-                .child(settle_in(0, header(server.clone(), any)))
+                .child(settle_in(0, header(any)))
                 .child(settle_in(1, do_not_disturb(server.clone()))),
         )
         .child(settle_in(
@@ -86,7 +78,7 @@ pub fn panel(output: Output, anchor: Option<AnchorPoint>, at: BarPlacement) -> D
 }
 
 /// The title, and a button that clears them all while there are any.
-fn header(server: Option<NotificationServer>, any: Memo<bool>) -> Div {
+fn header(any: Memo<bool>) -> Div {
     div()
         .flex()
         .flex_row()
@@ -100,16 +92,11 @@ fn header(server: Option<NotificationServer>, any: Memo<bool>) -> Div {
             show(
                 move || any.get(),
                 move || {
-                    let server = server.clone();
                     styled_button(
                         "Clear all",
                         ButtonStyle::text().size(ButtonSize::ExtraSmall),
                     )
-                    .on_click(move |_| {
-                        if let Some(s) = &server {
-                            s.clear();
-                        }
-                    })
+                    .on_click(|_| crate::notify::clear())
                 },
             )
             .enter(|s| s.opacity(0.0_f32).scale(0.8_f32))
@@ -359,10 +346,8 @@ fn stack_header(
         )
         .child(
             icon_btn(icons::CLOSE, 28.0, |c| c.on_surface).on_click(move |_| {
-                if let Some(server) = server() {
-                    for n in untrack(|| items.get()) {
-                        server.remove(n.id);
-                    }
+                for n in untrack(|| items.get()) {
+                    crate::notify::dismiss(n.id);
                 }
             }),
         )

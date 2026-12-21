@@ -106,6 +106,7 @@ They work when the shell can become the notification daemon.
 
 - Cards slide in at the top right on a spring.
 - The history stays in the notification center.
+  - **Chats that show only their latest message** (WhatsApp in Whatsie, Discord in Vesktop): the earlier messages stay in the history too, until the chat is read.
 
 ## Notification center
 

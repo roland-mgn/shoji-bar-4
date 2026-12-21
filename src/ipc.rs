@@ -118,7 +118,7 @@ fn status() -> String {
         format!(
             "{}/{} unseen={}",
             crate::notify::visible_popups(&s).len(),
-            s.notifications().len(),
+            crate::notify::notifications().len(),
             crate::notify::unseen_count()
         )
     });

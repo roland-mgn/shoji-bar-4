@@ -1060,10 +1060,7 @@ fn bell_island(output: Output, at: BarPlacement) -> Div {
         let server = server.clone();
         move || server.as_ref().is_some_and(|s| s.do_not_disturb())
     });
-    let count = memo({
-        let server = server.clone();
-        move || server.as_ref().map_or(0, |s| s.notifications().len())
-    });
+    let count = memo(|| crate::notify::notifications().len());
     let unseen = memo(crate::notify::unseen);
     let open = memo({
         let output = output.clone();
@@ -1112,13 +1109,11 @@ fn bell_island(output: Output, at: BarPlacement) -> Div {
             },
         ))
         .child(dot);
-    let clear = server.clone();
     let question = crystal_menu_fn(
         move || asking.get(),
         move || asking.set(false),
         move || {
             let n = untrack(|| count.get());
-            let clear = clear.clone();
             vec![
                 vec![
                     crystal_item(if n == 1 {
@@ -1132,11 +1127,7 @@ fn bell_island(output: Output, at: BarPlacement) -> Div {
                 vec![
                     crystal_item("Clear all")
                         .icon(icons::CHECK)
-                        .on_click(move || {
-                            if let Some(s) = &clear {
-                                s.clear();
-                            }
-                        }),
+                        .on_click(crate::notify::clear),
                 ],
             ]
         },

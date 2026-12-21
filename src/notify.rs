@@ -1,7 +1,7 @@
 //! Being the notification daemon, when no one else is: notifications pop up at the top right as
 //! cards that slide in, and stay in the notification center until they are cleared. Which of them
 //! have been seen there, and which pop-ups to keep off the screen, is kept here: the server knows
-//! neither.
+//! neither. So is the history, as some apps leave only their latest with the server.
 
 use crate::appinfo::{app_by_id, app_icon, icon_file};
 use crate::panels::Panel;
@@ -15,8 +15,8 @@ use anti_webui::shell::prelude::*;
 use anti_webui_md3e::components::{ButtonSize, ButtonStyle, styled_button};
 use anti_webui_md3e::icons;
 use std::cell::{Cell, OnceCell};
-use std::collections::HashSet;
-use std::time::Instant;
+use std::collections::{HashMap, HashSet};
+use std::time::{Duration, Instant};
 
 thread_local! {
     static SERVER: OnceCell<Option<NotificationServer>> = const { OnceCell::new() };
@@ -48,6 +48,12 @@ pub(crate) trait Kept {
     fn app(&self) -> &str;
     /// What puts it with others: the app's desktop entry, else its name.
     fn group_key(&self) -> &str;
+    /// Its title: for a message, who or what chat it is from.
+    fn title(&self) -> &str;
+    /// Not to be kept once it has shown.
+    fn transient(&self) -> bool {
+        false
+    }
 }
 
 impl Kept for Notification {
@@ -69,11 +75,180 @@ impl Kept for Notification {
             _ => &self.app_name,
         }
     }
+
+    fn title(&self) -> &str {
+        &self.summary
+    }
+
+    fn transient(&self) -> bool {
+        self.transient
+    }
+}
+
+/// An app that withdraws a notification this soon after sending another did it to make room for
+/// that one, not because it was read.
+const MAKING_ROOM: Duration = Duration::from_secs(2);
+/// An app that sends another with the same title this soon after withdrawing one withdrew it to
+/// make room for that one.
+const REPLACING: Duration = Duration::from_secs(1);
+/// At most this many withdrawn ones are kept, the newest.
+const MAX_WITHDRAWN: usize = 100;
+
+/// Where a notification in the history stands.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Standing {
+    /// The server has it.
+    Live,
+    /// Its app withdrew it to make room for the newer one with this id.
+    MadeRoom(u32),
+    /// Withdrawn at this time with the one with this id (itself, or the one it made room for), and
+    /// not shown, unless another soon takes its place.
+    Withdrawn(u32, Instant),
+}
+
+/// A notification in the history.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Entry<T> {
+    n: T,
+    standing: Standing,
+}
+
+/// The history after the server's list became `list`, the newest first.
+///
+/// Chat apps often leave only the latest message of a chat with the server: they withdraw the one
+/// before it just after (Discord in Vesktop) or just before they send the next. Those stay here,
+/// until the app withdraws the one that took their place and sends no other, as it does when the
+/// chat is read. What is dismissed here is taken out of the history first (`dismiss`), so whatever
+/// else has gone was withdrawn by its app.
+pub(crate) fn reconcile<T: Kept + Clone>(
+    history: &[Entry<T>],
+    list: &[T],
+    now: Instant,
+) -> Vec<Entry<T>> {
+    let id = |n: &T| n.seen_key().0;
+    let received = |n: &T| n.seen_key().1;
+    let live: HashSet<u32> = list.iter().map(id).collect();
+    let newer = |old: &T, within: Duration, same_title: bool| {
+        list.iter()
+            .find(|n| {
+                n.group_key() == old.group_key()
+                    && received(n) > received(old)
+                    && now.saturating_duration_since(received(n)) < within
+                    && (!same_title || n.title() == old.title())
+            })
+            .map(id)
+    };
+    // Where those that are no longer the server's stand now; the ones that made room for them
+    // follow.
+    let moved: HashMap<u32, Standing> = history
+        .iter()
+        .filter(|e| !live.contains(&id(&e.n)) && !e.n.transient())
+        .filter_map(|e| {
+            let this = id(&e.n);
+            let standing = match e.standing {
+                Standing::Live => newer(&e.n, MAKING_ROOM, false)
+                    .map_or(Standing::Withdrawn(this, now), Standing::MadeRoom),
+                Standing::Withdrawn(by, at)
+                    if by == this && now.saturating_duration_since(at) < REPLACING =>
+                {
+                    newer(&e.n, REPLACING, true).map_or(e.standing, Standing::MadeRoom)
+                }
+                _ => return None,
+            };
+            Some((this, standing))
+        })
+        .collect();
+    let mut kept: Vec<Entry<T>> = history
+        .iter()
+        .filter(|e| !live.contains(&id(&e.n)))
+        .filter_map(|e| {
+            let standing = match e.standing {
+                Standing::Live => *moved.get(&id(&e.n))?,
+                Standing::MadeRoom(by) => moved.get(&by).copied().unwrap_or(e.standing),
+                Standing::Withdrawn(by, _) => *moved.get(&by)?,
+            };
+            Some(Entry {
+                n: e.n.clone(),
+                standing,
+            })
+        })
+        .collect();
+    let newest_first = |a: &Entry<T>, b: &Entry<T>| received(&b.n).cmp(&received(&a.n));
+    kept.sort_by(newest_first);
+    kept.truncate(MAX_WITHDRAWN);
+    kept.extend(list.iter().map(|n| Entry {
+        n: n.clone(),
+        standing: Standing::Live,
+    }));
+    kept.sort_by(newest_first);
+    kept
+}
+
+/// Those of the history to be shown.
+fn shown<T: Clone>(history: &[Entry<T>]) -> Vec<T> {
+    history
+        .iter()
+        .filter(|e| !matches!(e.standing, Standing::Withdrawn(..)))
+        .map(|e| e.n.clone())
+        .collect()
+}
+
+/// All in the history, the newest first.
+pub fn notifications() -> Vec<Notification> {
+    tracking()
+        .history
+        .with(|h| shown(h))
+}
+
+/// Takes one out of the history, and off the screen.
+pub fn dismiss(id: u32) {
+    tracking().history.update(|h| h.retain(|e| e.n.id != id));
+    if let Some(server) = server() {
+        server.remove(id);
+    }
+}
+
+/// Empties the history.
+pub fn clear() {
+    tracking().history.update(Vec::clear);
+    if let Some(server) = server() {
+        server.clear();
+    }
+}
+
+/// Does an action of a notification. Its app no longer knows one it withdrew, so that does the
+/// default action of the one that took its place: for a message, opening the same chat.
+fn invoke(n: &Notification, key: &str) {
+    let history = tracking().history;
+    let (target, key) = history.with_untracked(|h| {
+        let live = |id: u32| {
+            h.iter()
+                .find(|e| e.n.id == id && e.standing == Standing::Live)
+                .map(|e| e.n.clone())
+        };
+        match h.iter().find(|e| e.n.id == n.id).map(|e| e.standing) {
+            Some(Standing::MadeRoom(by)) => (live(by), "default"),
+            _ => (Some(n.clone()), key),
+        }
+    });
+    let Some(target) = target else {
+        dismiss(n.id);
+        return;
+    };
+    if !target.resident {
+        // What made room for it has been answered with it.
+        history.update(|h| {
+            h.retain(|e| e.n.id != target.id && e.standing != Standing::MadeRoom(target.id))
+        });
+    }
+    target.invoke(key);
 }
 
 /// What the notification center has shown and what it keeps off the screen.
 #[derive(Clone, Copy)]
 struct Tracking {
+    /// The server's list, and those their apps withdrew for a newer one; the newest first.
+    history: Signal<Vec<Entry<Notification>>>,
     /// Those that were in the list while the notification center was open.
     seen: Signal<HashSet<SeenKey>>,
     /// Pop-ups not to be shown: they were in the list while it was open.
@@ -87,10 +262,12 @@ fn tracking() -> Tracking {
         t.get().unwrap_or_else(|| {
             let (tracking, _) = create_root(|| {
                 let tracking = Tracking {
+                    history: signal(Vec::new()),
                     seen: signal(HashSet::new()),
                     hushed: signal(HashSet::new()),
                     fresh: signal(HashSet::new()),
                 };
+                watch_server(tracking);
                 watch_center(tracking);
                 tracking
             });
@@ -98,6 +275,22 @@ fn tracking() -> Tracking {
             tracking
         })
     })
+}
+
+/// Keeps the history up with the server's list.
+fn watch_server(t: Tracking) {
+    let Some(server) = server() else {
+        return;
+    };
+    effect(move || {
+        let list = server.notifications();
+        let next = t
+            .history
+            .with_untracked(|h| reconcile(h, &list, Instant::now()));
+        if t.history.with_untracked(|h| *h != next) {
+            t.history.set(next);
+        }
+    });
 }
 
 /// While the notification center is open anywhere, all that is in it is seen and pops up no more;
@@ -115,7 +308,7 @@ fn watch_center(t: Tracking) {
         let Some(server) = server() else {
             return;
         };
-        let list = server.notifications();
+        let list: Vec<Notification> = t.history.with(|h| shown(h));
         let popups: Vec<u32> = server.popups().iter().map(|n| n.id).collect();
         let keys: HashSet<SeenKey> = list.iter().map(Kept::seen_key).collect();
         let new: HashSet<SeenKey> = t
@@ -163,19 +356,13 @@ pub(crate) fn unseen_in<T: Kept>(list: &[T], seen: &HashSet<SeenKey>) -> Unseen 
 
 /// What has not been seen, as it changes.
 pub fn unseen() -> Unseen {
-    let Some(server) = server() else {
-        return Unseen::default();
-    };
-    let list = server.notifications();
+    let list = notifications();
     tracking().seen.with(|seen| unseen_in(&list, seen))
 }
 
 /// How many have not been seen, for `msg status`.
 pub fn unseen_count() -> usize {
-    let Some(server) = server() else {
-        return 0;
-    };
-    let list = server.notifications();
+    let list = notifications();
     tracking()
         .seen
         .with_untracked(|seen| list.iter().filter(|n| !seen.contains(&n.seen_key())).count())
@@ -322,7 +509,7 @@ pub fn card(n: Notification, kind: Kind) -> Div {
     let urgent = n.urgency == Urgency::Critical;
     let when = n.received();
     let app = n.app_name.clone();
-    let gone = n.clone();
+    let gone = n.id;
     let default = n.clone();
     let has_default = kind != Kind::StackTop && n.actions.iter().any(|(k, _)| k == "default");
     let mut actions = div().flex().flex_row().gap(8.0_f32).pt(4.0_f32);
@@ -337,7 +524,7 @@ pub fn card(n: Notification, kind: Kind) -> Div {
             styled_button(label, ButtonStyle::tonal().size(ButtonSize::ExtraSmall)).on_click(
                 move |e| {
                     e.stop_propagation();
-                    n.invoke(&key);
+                    invoke(&n, &key);
                     if !popup {
                         crate::panels::close();
                     }
@@ -363,7 +550,7 @@ pub fn card(n: Notification, kind: Kind) -> Div {
         .on_hover(move |h| hovered.set(h))
         .on_click(move |_| {
             if has_default {
-                default.invoke("default");
+                invoke(&default, "default");
                 if !popup {
                     crate::panels::close();
                 }
@@ -436,7 +623,7 @@ pub fn card(n: Notification, kind: Kind) -> Div {
                     icon_btn(icons::CLOSE, 28.0, |c| c.on_surface)
                         .on_click(move |e| {
                             e.stop_propagation();
-                            gone.dismiss();
+                            dismiss(gone);
                         })
                         .dyn_style(move |s| {
                             s.opacity(if hovered.get() || !popup { 1.0 } else { 0.0_f32 })
@@ -453,7 +640,6 @@ pub fn card(n: Notification, kind: Kind) -> Div {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Duration;
 
     #[derive(Clone, Debug, PartialEq)]
     struct N {
@@ -462,6 +648,7 @@ mod tests {
         critical: bool,
         app: &'static str,
         entry: Option<&'static str>,
+        title: &'static str,
     }
 
     impl Kept for N {
@@ -473,6 +660,9 @@ mod tests {
         }
         fn app(&self) -> &str {
             self.app
+        }
+        fn title(&self) -> &str {
+            self.title
         }
         fn group_key(&self) -> &str {
             self.entry.unwrap_or(self.app)
@@ -486,6 +676,7 @@ mod tests {
             critical: false,
             app,
             entry: None,
+            title: "",
         }
     }
 
@@ -558,5 +749,75 @@ mod tests {
         let hushed: HashSet<u32> = [2].into();
         let ids: Vec<u32> = not_hushed(popups, &hushed).iter().map(|n| n.id).collect();
         assert_eq!(ids, vec![3, 1]);
+    }
+
+    /// What is in the history, as ids.
+    fn ids(history: &[Entry<N>]) -> Vec<u32> {
+        shown(history).iter().map(|n| n.id).collect()
+    }
+
+    #[test]
+    fn messages_withdrawn_for_the_next_stay_until_the_chat_is_read() {
+        let t = Instant::now();
+        let at = |s| t + Duration::from_secs(s);
+        let msg = |id: u32| n(id, at(id as u64 * 10), "Vesktop");
+        let mut history = reconcile(&[], &[msg(1)], at(10));
+        for id in 2..=4 {
+            // The next one comes, then the app withdraws the one before it.
+            history = reconcile(&history, &[msg(id), msg(id - 1)], at(id as u64 * 10));
+            history = reconcile(&history, &[msg(id)], at(id as u64 * 10));
+        }
+        assert_eq!(ids(&history), vec![4, 3, 2, 1]);
+        // Reading the chat withdraws the last, and the others go with it.
+        assert_eq!(ids(&reconcile(&history, &[], at(60))), Vec::<u32>::new());
+    }
+
+    #[test]
+    fn one_withdrawn_for_no_newer_one_of_its_app_goes() {
+        let t = Instant::now();
+        let now = t + Duration::from_secs(60);
+        let chat = n(1, t, "Vesktop");
+        // One of another app, and one of the same app that came long before.
+        let other = n(2, now, "mail");
+        let long_ago = n(3, t + Duration::from_secs(5), "Vesktop");
+        let list = [other.clone(), long_ago.clone(), chat];
+        let history = reconcile(&[], &list, now);
+        assert_eq!(ids(&reconcile(&history, &[other, long_ago], now)), vec![2, 3]);
+    }
+
+    #[test]
+    fn one_dismissed_here_leaves_those_that_made_room_for_it() {
+        let t = Instant::now();
+        let (a, b) = (n(1, t, "Vesktop"), n(2, t + Duration::from_secs(1), "Vesktop"));
+        let now = t + Duration::from_secs(1);
+        let history = reconcile(&[], &[a], now);
+        let mut history = reconcile(&history, &[b], now);
+        assert_eq!(ids(&history), vec![2, 1]);
+        history.retain(|e| e.n.id != 2);
+        assert_eq!(ids(&reconcile(&history, &[], now)), vec![1]);
+    }
+
+    #[test]
+    fn messages_withdrawn_just_before_the_next_come_back_with_it() {
+        let t = Instant::now();
+        let at = |ms| t + Duration::from_millis(ms);
+        let msg = |id: u32, ms, title| N {
+            title,
+            ..n(id, at(ms), "Whatsie")
+        };
+        let mut history = reconcile(&[], &[msg(1, 0, "Brother")], at(0));
+        for id in 2..=4 {
+            let ms = id as u64 * 10_000;
+            history = reconcile(&history, &[], at(ms));
+            assert_eq!(ids(&history), Vec::<u32>::new());
+            history = reconcile(&history, &[msg(id, ms + 20, "Brother")], at(ms + 20));
+        }
+        assert_eq!(ids(&history), vec![4, 3, 2, 1]);
+        // The chat is read: neither another chat's message nor a later one brings them back.
+        let read = reconcile(&history, &[], at(50_000));
+        let other = reconcile(&read, &[msg(5, 50_020, "Someone")], at(50_020));
+        assert_eq!(ids(&other), vec![5]);
+        let later = reconcile(&read, &[msg(6, 55_000, "Brother")], at(55_000));
+        assert_eq!(ids(&later), vec![6]);
     }
 }
