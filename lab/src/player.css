@@ -1,0 +1,18 @@
+@import url('https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible+Next:wght@400;500;650&family=Source+Sans+3:wght@400;500&display=swap');
+.stage{position:relative;background-size:cover;background-position:50% 60%;overflow:hidden;display:grid;place-items:center;padding:34px 16px}
+.player{position:relative;width:392px;height:170px;flex:none;color:#fff;font-family:'Source Sans 3',system-ui,sans-serif;text-align:left;user-select:none}
+.player .frost{position:absolute;inset:0;border-radius:24px;backdrop-filter:blur(var(--frost,19.4px)) saturate(1.35) brightness(.62);-webkit-backdrop-filter:blur(var(--frost,19.4px)) saturate(1.35) brightness(.62)}
+.player canvas{position:absolute;left:-32px;top:-32px;width:456px;height:234px;pointer-events:none}
+.player .face{position:absolute;inset:0;display:flex;flex-direction:column;gap:8px;padding:16px 16px 12px}
+.player .top{display:flex;align-items:center;gap:14px}
+.player .art{width:64px;height:64px;border-radius:13px;flex:none;background:rgb(255 255 255/.1) center/cover}
+.player .song{flex:1;min-width:0;display:flex;flex-direction:column;gap:1px;line-height:20px;font-size:14px}
+.player .song b{font-weight:500;letter-spacing:.1px;max-height:40px;overflow:hidden}
+.player .song span{letter-spacing:.2px;opacity:.74;white-space:nowrap;overflow:hidden}
+.player .seek{display:flex;align-items:center;gap:10px;height:24px}
+.player time{font-size:11px;line-height:16px;letter-spacing:.5px;font-weight:500;min-width:28px;opacity:.74}
+.player .seek i{flex:1;height:4px;border-radius:2px;background:rgb(255 255 255/.2);overflow:hidden}
+.player .seek u{display:block;height:100%;background:rgb(255 255 255/.78)}
+.player .buttons{display:flex;align-items:center;justify-content:center;gap:26px;height:38px;color:rgb(255 255 255/.86)}
+.player .buttons svg{display:block;margin:4px}
+.player em{display:block}

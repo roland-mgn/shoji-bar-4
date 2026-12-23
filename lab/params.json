@@ -1,0 +1,7 @@
+[
+ ["colors","vec4",4],["cover","vec4",25],["past","vec4",16],["share","vec4",1],
+ ["time","f32"],["level","f32"],["fade","f32"],
+ ["lights","f32"],["size","f32"],["vary","f32"],["grow","f32"],
+ ["bright","f32"],["pulse","f32"],["own","f32"],["travel","f32"],
+ ["life","f32"],["drift","f32"],["soft","f32"],["uneven","f32"],["stretch","f32"],
+ ["strength","f32"],["blend","f32"],["text","f32"],["grain","f32"],["density","f32"], ["glow", "f32"]]

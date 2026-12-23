@@ -1,0 +1,40 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<title>Five kinds of light</title>
+<meta name="claude:search" content="A comparison of five kinds of soft moving light behind a dark frosted-glass music player, each shown live beside the look in use now. The viewer changes the cover, the rhythm and the wallpaper for all of them at once, and reads how each fits, what it costs to draw and where it comes from.">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>/*CSS*/</style></head><body>
+<header>
+  <h1>Five kinds of light for your player</h1>
+  <p>Each player below is live and moves to the same made-up rhythm. The colors come from the cover you pick. These are first sketches: in the lab you will tune them.</p>
+</header>
+<nav aria-label="What all players show">
+  <div class="covers" role="group" aria-label="Cover"></div>
+  <label>Rhythm <select id="rhythm"></select></label>
+  <button id="wall" aria-pressed="false">Dark wallpaper</button>
+  <button id="play">Pause</button>
+</nav>
+<main id="kinds"></main>
+<section class="wide">
+  <h2>Your pulse comes a little late</h2>
+  <p>I followed one drum hit through the bar’s own steps. The light is halfway up after about 80 ms and brightest after about 150 ms, counting roughly 30 ms for listening. In TV tests people start to notice when the picture is 45 ms behind the sound, and mind it from 90 ms. A quicker rise saves about 35 ms, so the lab gets a slider for it.</p>
+  <div class="late" role="img" aria-label="Time after the drum: noticed from 45 ms, minded from 90 ms, light halfway at about 80 ms, brightest at about 150 ms today and about 115 ms with a quicker rise">
+    <div class="ruler"><span style="left:0%">drum</span><span style="left:22.5%">45 ms, noticed</span><span style="left:45%">90 ms, minded</span></div>
+    <div class="row"><b>Today</b><i style="width:75%"><u style="left:53%"></u></i><em>brightest at 150 ms</em></div>
+    <div class="row"><b>Quicker rise</b><i style="width:57.5%"><u style="left:43%"></u></i><em>brightest at 115 ms</em></div>
+  </div>
+</section>
+<section class="wide two">
+  <div><h2>Looked at and left out</h2><ul id="out"></ul></div>
+  <div><h2>What I could not confirm</h2><ul>
+    <li>How Spotify and YouTube Music draw their backgrounds. I found only forum posts and news, no source.</li>
+    <li>Whether Apple’s background follows the music. The recovered Mac version has a clock in it but nothing from the sound. The iPhone version has not been examined.</li>
+    <li>What these techniques cost at 4K on built-in graphics. Nobody publishes it, so the numbers here are my own, measured on your Radeon 780M.</li>
+  </ul></div>
+</section>
+<section class="wide"><h2>Sources</h2><ul class="links" id="links"></ul></section>
+<script>
+{
+/*JS*/
+}
+</script></body></html>

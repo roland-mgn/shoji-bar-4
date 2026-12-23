@@ -1,0 +1,64 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<title>Player lab</title>
+<meta name="claude:search" content="A tuning bench for the soft lights behind a dark frosted-glass music player. Two versions of the player run side by side to the same rhythm; the viewer picks a preset light, moves sliders for pulse, blur, size, speed and color, compares blind, and copies the values as text. Neutral grey page, colors only from the album covers. Also: music visualizer editor, shader playground.">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>/*CSS*/</style></head><body>
+<h1 class="unseen">Player lab</h1>
+<div id="left">
+  <div id="bench">
+    <nav aria-label="Song">
+      <button id="play" class="strong">Pause</button><button id="next">Next</button>
+      <select id="track" aria-label="Song"></select>
+      <button id="hear" aria-pressed="false">Sound</button>
+    </nav>
+    <div id="sides">
+      <section class="side"><div class="stage"><div></div></div><button class="tag" id="tag0"></button></section>
+      <section class="side"><div class="stage"><div></div></div><button class="tag" id="tag1"></button></section>
+    </div>
+  </div>
+  <section id="song" hidden aria-label="Your song">
+    <div id="tube"></div>
+    <div class="row"><label for="shift2">Light timing</label><output for="shift2"></output><input type="range" id="shift2" min="-0.5" max="0.5" step="0.01" title="Left: the light comes later. Right: it comes sooner."></div>
+  </section>
+</div>
+<div id="right">
+  <main>
+    <section id="judge" hidden aria-live="polite"></section>
+    <section id="tune">
+      <div class="head"><h2 id="tuning"></h2><div class="pick" id="which" role="group" aria-label="Player to change"><button data-v="0">A</button><button data-v="1">B</button></div></div>
+      <div id="presets"></div>
+      <div class="rows" id="main"></div>
+      <div class="line"><button id="undo">Undo</button><button id="redo">Redo</button></div>
+      <details id="more"><summary>More settings</summary><div id="advanced"></div></details>
+    </section>
+    <details id="look"><summary>Preview and compare</summary>
+      <div class="line"><button id="wall">Dark wallpaper</button><button id="open">Close</button></div>
+      <h3>Cover colors</h3><div id="covers" role="group" aria-label="Cover"></div>
+      <div id="versus"><h3>A against B</h3><div class="line"><button id="over"></button><button id="blind">Compare blind</button></div></div>
+    </details>
+    <details id="mine"><summary>My presets</summary>
+      <div id="save"><label for="name">Name</label><input id="name" maxlength="40" autocomplete="off" placeholder="Warm and slow"><button id="store">Save</button></div>
+      <h3>From a settings text</h3>
+      <textarea id="text" rows="4" aria-label="Settings text" placeholder="Paste a settings text here" spellcheck="false"></textarea>
+      <button id="use">Use this text</button>
+    </details>
+    <details id="timing"><summary>Speakers and headphones</summary>
+      <p>Headphones play later than your bar hears. Set this once for each. It does not change the pulse “As now”.</p>
+      <div class="line"><div class="pick" id="out"></div><button id="test">Start the test</button><i id="flash" aria-hidden="true"></i></div>
+      <p>Move the slider until drum and white square come together.</p>
+      <div class="row"><label for="delay">Light waits</label><output for="delay"></output><input type="range" id="delay" step="5"></div>
+    </details>
+    <details id="lineup" hidden><summary>Hear this song</summary>
+      <p>This page can’t play your song. <a id="video" href="https://music.youtube.com">Open it on YouTube Music</a> and press the button when it begins.</p>
+      <div class="line"><button id="start">Start together</button><label>from <input id="from" value="0:00" inputmode="numeric" size="5" aria-describedby="fromhelp"></label><small id="fromhelp"></small></div>
+      <div class="row"><label for="shift">Light timing</label><output for="shift"></output><input type="range" id="shift" min="-2" max="2" step="0.01"></div>
+    </details>
+  </main>
+  <footer><p id="said" role="status"></p><div id="keep"><button id="copy" class="strong"></button></div></footer>
+</div>
+<script>
+{
+/*JS*/
+}
+</script></body></html>
