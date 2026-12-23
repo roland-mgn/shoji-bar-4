@@ -1,9 +1,16 @@
 //! shoji-bar-4: a Material 3 Expressive desktop shell for ShojiWM.
 
+mod ai_activities;
 mod appinfo;
+mod aura;
 mod bar;
 mod battery_card;
+mod brand_icons;
+mod browser_bridge;
 mod calendar;
+mod cargo_builds;
+mod cargo_ship;
+mod cargo_watch;
 mod cc_pages;
 mod cc_settings;
 mod clipboard;
@@ -12,24 +19,36 @@ mod control_center;
 mod crash;
 mod dock;
 mod gpu;
+mod inotify;
 mod ipc;
 mod launcher;
+mod liquid;
+mod live_activities;
+mod live_activity_panel;
+mod live_graphs;
 mod lock;
 mod media_panel;
 mod menu;
 mod notification_center;
 mod notify;
+mod now_playing;
 mod osd;
+mod pacman_watch;
 mod pam;
 mod panels;
 mod placement;
+mod player_light;
 mod power_dialog;
 mod preview;
+mod privacy;
 mod settings;
 mod shell_layer;
 mod source_picker;
+mod spectrum;
+mod steam_watch;
 mod system_scrollbars;
 mod theme;
+mod transfers;
 mod ui;
 mod user;
 mod wallpaper;
@@ -49,6 +68,13 @@ fn main() {
     if args.first().map(String::as_str) == Some("pick-source") {
         std::process::exit(source_picker::run_command());
     }
+    if args.first().map(String::as_str) == Some("browser-bridge") {
+        std::process::exit(browser_bridge::run_host());
+    }
+    if args.first().map(String::as_str) == Some("ai-hook") {
+        let provider = args.get(1).map(String::as_str).unwrap_or("claude-code");
+        std::process::exit(ai_activities::run_hook(provider));
+    }
     if args.first().map(String::as_str) == Some("preview") {
         if let Err(e) = preview::run(&args[1..]) {
             eprintln!("shoji-bar-4: {e}");
@@ -65,6 +91,16 @@ fn main() {
             theme::install();
             wm::share_theme();
             system_scrollbars::install();
+            liquid::preload();
+            aura::preload();
+            live_graphs::preload();
+            cargo_ship::preload();
+            privacy::install();
+            transfers::install();
+            cargo_builds::install();
+            spectrum::install();
+            ai_activities::install();
+            live_activities::install();
             shell_layer::open_popups(shell_layer::Wayland);
             osd::install();
             lock::install();

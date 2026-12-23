@@ -77,7 +77,6 @@ impl Harmony {
         }
     }
 
-
     fn from_name(name: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|h| h.name() == name)
     }
@@ -210,6 +209,97 @@ impl BarPosition {
     }
 }
 
+/// Which Live Activity producers are enabled in the top bar.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LiveActivitiesConfig {
+    pub media: bool,
+    pub privacy: bool,
+    pub ipc: bool,
+    /// Master switch for the unified "Downloads & transfers" pill.
+    pub progress: bool,
+    pub progress_zen: bool,
+    pub progress_kio: bool,
+    pub progress_steam: bool,
+    pub progress_pacman: bool,
+    pub progress_dbus: bool,
+    /// Master switch for per-AI Live Activity pills.
+    pub ai: bool,
+    pub ai_antigravity: bool,
+    pub ai_claude_code: bool,
+    pub ai_claude_desktop: bool,
+    pub ai_codex: bool,
+    pub ai_web: bool,
+    /// Builds with cargo.
+    pub cargo: bool,
+    pub gpu: bool,
+}
+
+impl LiveActivitiesConfig {
+    pub fn zen_enabled(self) -> bool {
+        self.progress && self.progress_zen
+    }
+
+    pub fn kio_enabled(self) -> bool {
+        self.progress && self.progress_kio
+    }
+
+    pub fn steam_enabled(self) -> bool {
+        self.progress && self.progress_steam
+    }
+
+    pub fn pacman_enabled(self) -> bool {
+        self.progress && self.progress_pacman
+    }
+
+    pub fn dbus_enabled(self) -> bool {
+        self.progress && self.progress_dbus
+    }
+
+    pub fn antigravity_enabled(self) -> bool {
+        self.ai && self.ai_antigravity
+    }
+
+    pub fn claude_code_enabled(self) -> bool {
+        self.ai && self.ai_claude_code
+    }
+
+    pub fn claude_desktop_enabled(self) -> bool {
+        self.ai && self.ai_claude_desktop
+    }
+
+    pub fn codex_enabled(self) -> bool {
+        self.ai && self.ai_codex
+    }
+
+    pub fn web_ai_enabled(self) -> bool {
+        self.ai && self.ai_web
+    }
+}
+
+impl Default for LiveActivitiesConfig {
+    fn default() -> Self {
+        Self {
+            media: true,
+            privacy: true,
+            ipc: true,
+            progress: true,
+            progress_zen: true,
+            progress_kio: true,
+            progress_steam: true,
+            progress_pacman: true,
+            progress_dbus: true,
+            ai: true,
+            ai_antigravity: true,
+            ai_claude_code: true,
+            ai_claude_desktop: true,
+            ai_codex: true,
+            ai_web: true,
+            cargo: true,
+            gpu: true,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Settings {
     pub mode: ThemeMode,
@@ -239,6 +329,8 @@ pub struct Settings {
     pub light_end: u16,
     /// The user's picture, a copy kept next to this file; `None` for the desktop's.
     pub avatar: Option<PathBuf>,
+    /// Per-producer toggles for top-bar Live Activities.
+    pub live_activities: LiveActivitiesConfig,
 }
 
 impl Default for Settings {
@@ -269,6 +361,7 @@ impl Default for Settings {
             light_start: LIGHT_START_DEFAULT,
             light_end: LIGHT_END_DEFAULT,
             avatar: None,
+            live_activities: LiveActivitiesConfig::default(),
         }
     }
 }
@@ -319,6 +412,25 @@ impl Settings {
             "light_start": hhmm(self.light_start),
             "light_end": hhmm(self.light_end),
             "avatar": self.avatar.as_ref().map(|p| p.to_string_lossy().into_owned()),
+            "live_activities": {
+                "media": self.live_activities.media,
+                "privacy": self.live_activities.privacy,
+                "ipc": self.live_activities.ipc,
+                "progress": self.live_activities.progress,
+                "progress_zen": self.live_activities.progress_zen,
+                "progress_kio": self.live_activities.progress_kio,
+                "progress_steam": self.live_activities.progress_steam,
+                "progress_pacman": self.live_activities.progress_pacman,
+                "progress_dbus": self.live_activities.progress_dbus,
+                "ai": self.live_activities.ai,
+                "ai_antigravity": self.live_activities.ai_antigravity,
+                "ai_claude_code": self.live_activities.ai_claude_code,
+                "ai_claude_desktop": self.live_activities.ai_claude_desktop,
+                "ai_codex": self.live_activities.ai_codex,
+                "ai_web": self.live_activities.ai_web,
+                "cargo": self.live_activities.cargo,
+                "gpu": self.live_activities.gpu,
+            },
         })
     }
 
@@ -383,6 +495,60 @@ impl Settings {
         }
         if let Some(m) = str_of("light_end").and_then(from_hhmm) {
             s.light_end = m;
+        }
+        if let Some(la) = v.get("live_activities").and_then(Value::as_object) {
+            let la_bool = |k: &str| la.get(k).and_then(Value::as_bool);
+            if let Some(b) = la_bool("media") {
+                s.live_activities.media = b;
+            }
+            if let Some(b) = la_bool("privacy") {
+                s.live_activities.privacy = b;
+            }
+            if let Some(b) = la_bool("ipc") {
+                s.live_activities.ipc = b;
+            }
+            if let Some(b) = la_bool("progress") {
+                s.live_activities.progress = b;
+            }
+            if let Some(b) = la_bool("progress_zen") {
+                s.live_activities.progress_zen = b;
+            }
+            if let Some(b) = la_bool("progress_kio") {
+                s.live_activities.progress_kio = b;
+            }
+            if let Some(b) = la_bool("progress_steam") {
+                s.live_activities.progress_steam = b;
+            }
+            if let Some(b) = la_bool("progress_pacman") {
+                s.live_activities.progress_pacman = b;
+            }
+            if let Some(b) = la_bool("progress_dbus") {
+                s.live_activities.progress_dbus = b;
+            }
+            if let Some(b) = la_bool("ai") {
+                s.live_activities.ai = b;
+            }
+            if let Some(b) = la_bool("ai_antigravity") {
+                s.live_activities.ai_antigravity = b;
+            }
+            if let Some(b) = la_bool("ai_claude_code") {
+                s.live_activities.ai_claude_code = b;
+            }
+            if let Some(b) = la_bool("ai_claude_desktop") {
+                s.live_activities.ai_claude_desktop = b;
+            }
+            if let Some(b) = la_bool("ai_codex") {
+                s.live_activities.ai_codex = b;
+            }
+            if let Some(b) = la_bool("ai_web") {
+                s.live_activities.ai_web = b;
+            }
+            if let Some(b) = la_bool("cargo") {
+                s.live_activities.cargo = b;
+            }
+            if let Some(b) = la_bool("gpu") {
+                s.live_activities.gpu = b;
+            }
         }
         s
     }
@@ -454,4 +620,42 @@ pub fn settings() -> Signal<Settings> {
             s
         })
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn live_activities_progress_subtoggles_default_true_and_round_trip() {
+        let old = json!({
+            "live_activities": {
+                "progress": false,
+                "media": true
+            }
+        });
+        let s = Settings::from_json(&old);
+        assert!(!s.live_activities.progress);
+        assert!(s.live_activities.progress_zen);
+        assert!(s.live_activities.progress_kio);
+        assert!(s.live_activities.progress_steam);
+        assert!(s.live_activities.progress_pacman);
+        assert!(s.live_activities.progress_dbus);
+        assert!(!s.live_activities.zen_enabled());
+
+        let mut custom = Settings::default();
+        custom.live_activities.progress_steam = false;
+        custom.live_activities.progress_pacman = false;
+        custom.live_activities.ai_web = false;
+        let parsed = Settings::from_json(&custom.to_json());
+        assert!(parsed.live_activities.zen_enabled());
+        assert!(parsed.live_activities.kio_enabled());
+        assert!(!parsed.live_activities.steam_enabled());
+        assert!(!parsed.live_activities.pacman_enabled());
+        assert!(parsed.live_activities.dbus_enabled());
+        assert!(parsed.live_activities.antigravity_enabled());
+        assert!(parsed.live_activities.claude_code_enabled());
+        assert!(parsed.live_activities.codex_enabled());
+        assert!(!parsed.live_activities.web_ai_enabled());
+    }
 }

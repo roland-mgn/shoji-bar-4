@@ -23,7 +23,8 @@ pub fn settings_page() -> Div {
         .child(settle_in(2, style_section()))
         .child(settle_in(3, bar_section()))
         .child(settle_in(4, clock_section()))
-        .child(settle_in(5, scrolling_section()))
+        .child(settle_in(5, live_activities_section()))
+        .child(settle_in(6, scrolling_section()))
 }
 
 /// The heading of a section: an icon and its name.
@@ -172,6 +173,170 @@ fn clock_section() -> Div {
         ))
 }
 
+/// Per-producer toggles for top-bar Live Activities and restore button for session-hidden pills.
+fn live_activities_section() -> Div {
+    let hidden = memo(crate::live_activities::hidden_count);
+    section()
+        .child(heading(icons::BOLT, "Live Activities"))
+        .child(switch_row(
+            "Now Playing (media)",
+            Binding::new(
+                || settings().with(|s| s.live_activities.media),
+                |on| settings().update(|s| s.live_activities.media = on),
+            ),
+        ))
+        .child(switch_row(
+            "AI assistants (Claude, Antigravity, Codex, Web)",
+            Binding::new(
+                || settings().with(|s| s.live_activities.ai),
+                |on| settings().update(|s| s.live_activities.ai = on),
+            ),
+        ))
+        .child(show(
+            || settings().with(|s| s.live_activities.ai),
+            || {
+                div()
+                    .pl(18.0_f32)
+                    .flex()
+                    .flex_col()
+                    .gap(6.0_f32)
+                    .child(switch_row(
+                        "Antigravity",
+                        Binding::new(
+                            || settings().with(|s| s.live_activities.ai_antigravity),
+                            |on| settings().update(|s| s.live_activities.ai_antigravity = on),
+                        ),
+                    ))
+                    .child(switch_row(
+                        "Claude Code",
+                        Binding::new(
+                            || settings().with(|s| s.live_activities.ai_claude_code),
+                            |on| settings().update(|s| s.live_activities.ai_claude_code = on),
+                        ),
+                    ))
+                    .child(switch_row(
+                        "Claude Desktop",
+                        Binding::new(
+                            || settings().with(|s| s.live_activities.ai_claude_desktop),
+                            |on| settings().update(|s| s.live_activities.ai_claude_desktop = on),
+                        ),
+                    ))
+                    .child(switch_row(
+                        "Codex",
+                        Binding::new(
+                            || settings().with(|s| s.live_activities.ai_codex),
+                            |on| settings().update(|s| s.live_activities.ai_codex = on),
+                        ),
+                    ))
+                    .child(switch_row(
+                        "Zen Browser Web AIs",
+                        Binding::new(
+                            || settings().with(|s| s.live_activities.ai_web),
+                            |on| settings().update(|s| s.live_activities.ai_web = on),
+                        ),
+                    ))
+            },
+        ))
+        .child(switch_row(
+            "Privacy & recording (screen, mic, camera)",
+            Binding::new(
+                || settings().with(|s| s.live_activities.privacy),
+                |on| settings().update(|s| s.live_activities.privacy = on),
+            ),
+        ))
+        .child(switch_row(
+            "Downloads & transfers",
+            Binding::new(
+                || settings().with(|s| s.live_activities.progress),
+                |on| settings().update(|s| s.live_activities.progress = on),
+            ),
+        ))
+        .child(show(
+            || settings().with(|s| s.live_activities.progress),
+            || {
+                div()
+                    .pl(18.0_f32)
+                    .flex()
+                    .flex_col()
+                    .gap(6.0_f32)
+                    .child(switch_row(
+                        "Zen Browser downloads",
+                        Binding::new(
+                            || settings().with(|s| s.live_activities.progress_zen),
+                            |on| settings().update(|s| s.live_activities.progress_zen = on),
+                        ),
+                    ))
+                    .child(switch_row(
+                        "Dolphin & KDE file jobs",
+                        Binding::new(
+                            || settings().with(|s| s.live_activities.progress_kio),
+                            |on| settings().update(|s| s.live_activities.progress_kio = on),
+                        ),
+                    ))
+                    .child(switch_row(
+                        "Steam downloads",
+                        Binding::new(
+                            || settings().with(|s| s.live_activities.progress_steam),
+                            |on| settings().update(|s| s.live_activities.progress_steam = on),
+                        ),
+                    ))
+                    .child(switch_row(
+                        "pacman system updates",
+                        Binding::new(
+                            || settings().with(|s| s.live_activities.progress_pacman),
+                            |on| settings().update(|s| s.live_activities.progress_pacman = on),
+                        ),
+                    ))
+                    .child(switch_row(
+                        "App progress notifications (D-Bus)",
+                        Binding::new(
+                            || settings().with(|s| s.live_activities.progress_dbus),
+                            |on| settings().update(|s| s.live_activities.progress_dbus = on),
+                        ),
+                    ))
+            },
+        ))
+        .child(switch_row(
+            "Scriptable IPC activities",
+            Binding::new(
+                || settings().with(|s| s.live_activities.ipc),
+                |on| settings().update(|s| s.live_activities.ipc = on),
+            ),
+        ))
+        .child(switch_row(
+            "Rust builds (cargo)",
+            Binding::new(
+                || settings().with(|s| s.live_activities.cargo),
+                |on| settings().update(|s| s.live_activities.cargo = on),
+            ),
+        ))
+        .child(switch_row(
+            "NVIDIA RTX dGPU awake",
+            Binding::new(
+                || settings().with(|s| s.live_activities.gpu),
+                |on| settings().update(|s| s.live_activities.gpu = on),
+            ),
+        ))
+        .child(show(
+            move || hidden.get() > 0,
+            move || {
+                let n = hidden.get();
+                let label = if n == 1 {
+                    "Restore 1 hidden activity".to_owned()
+                } else {
+                    format!("Restore {n} hidden activities")
+                };
+                styled_button(
+                    label,
+                    ButtonStyle::tonal()
+                        .size(ButtonSize::ExtraSmall)
+                        .icon(icons::VISIBILITY),
+                )
+                .on_click(|_| crate::live_activities::unhide_all())
+            },
+        ))
+}
+
 /// The colors: the wallpaper, then the color picker (hues, accent, tint, light or dark).
 fn style_section() -> Div {
     section()
@@ -183,7 +348,12 @@ fn style_section() -> Div {
 /// The pictures to choose a wallpaper from. The colors stay as the picker has them.
 fn wallpapers() -> Div {
     let pictures = crate::wallpaper::pictures();
-    let mut row = div().flex().flex_row().gap(8.0_f32).pb(4.0_f32).overflow_x_scroll();
+    let mut row = div()
+        .flex()
+        .flex_row()
+        .gap(8.0_f32)
+        .pb(4.0_f32)
+        .overflow_x_scroll();
     for path in pictures {
         let chosen = memo({
             let path = path.clone();

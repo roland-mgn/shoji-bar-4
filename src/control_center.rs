@@ -191,10 +191,10 @@ fn main_page() -> Div {
         .gap(12.0_f32)
         .child(settle_in(0, header()))
         .child(tiles())
-        .child(settle_in(4, sliders()))
+        .child(settle_in(5, sliders()))
         .child(show(
             || battery().available(),
-            || settle_in(5, crate::battery_card::card()),
+            || settle_in(6, crate::battery_card::card()),
         ))
 }
 

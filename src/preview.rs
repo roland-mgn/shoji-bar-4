@@ -49,8 +49,17 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
         "title" if at.is_vertical() => (80.0, 80.0),
         "title" => (480.0, placement::HEIGHT as f32),
         "dock" => (900.0, 136.0),
-        "launcher" | "control-center" | "quick-settings" | "notification-center" | "calendar"
-        | "clipboard" | "media" | "power" | "lock" | "source-pick" => (1600.0, 1000.0),
+        "launcher"
+        | "control-center"
+        | "quick-settings"
+        | "notification-center"
+        | "calendar"
+        | "clipboard"
+        | "power"
+        | "lock"
+        | "source-pick"
+        | "live-activity"
+        | "islands" => (1600.0, 1000.0),
         _ => (800.0, 600.0),
     };
     let lw: f32 = opt("--width")
@@ -65,6 +74,8 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     );
     let light = args.iter().any(|a| a == "--light");
     let late = args.iter().any(|a| a == "--late");
+    let demo_activities = args.iter().any(|a| a == "--demo-activities");
+    let target_opt = opt("--target");
     let pointer = opt("--pointer").and_then(point);
     // In order, with the button they press.
     let clicks: Vec<((f32, f32), PointerButton)> = args
@@ -97,7 +108,25 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
         &gpu.device,
         anti_webui::wgpu::wgpu::TextureFormat::Rgba8Unorm,
     );
-    let output = outputs().into_iter().next();
+    let output = outputs().into_iter().next().map(|mut o| {
+        if matches!(
+            part.as_str(),
+            "launcher"
+                | "control-center"
+                | "quick-settings"
+                | "notification-center"
+                | "calendar"
+                | "clipboard"
+                | "power"
+                | "lock"
+                | "source-pick"
+                | "live-activity"
+                | "islands"
+        ) {
+            o.logical_size = SizeI::new(lw.round() as i32, lh.round() as i32);
+        }
+        o
+    });
     crate::settings::never_save();
     let mut ui = Ui::new(move || {
         if light {
@@ -105,6 +134,9 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
         }
         crate::settings::settings().update(|s| s.bar_position = bar_position);
         crate::theme::install();
+        if demo_activities {
+            crate::live_activities::install_preview_demo();
+        }
         let backdrop = div()
             .size_full()
             .bg(rgb(if light { 0xc8d0d8 } else { 0x30343a }));
@@ -119,12 +151,27 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
         };
         if let Some(panel) = panel {
             let name = output.name.clone();
+            let target_opt = target_opt.clone();
+            let open_fn = move || {
+                if panel == crate::panels::Panel::LiveActivity
+                    && let Some(ref t) = target_opt
+                {
+                    let lt = if t == "overflow" {
+                        crate::panels::LiveTarget::Overflow(3)
+                    } else if let Some(n) = t.strip_prefix("overflow:") {
+                        crate::panels::LiveTarget::Overflow(n.parse().unwrap_or(0))
+                    } else {
+                        crate::panels::LiveTarget::Activity(t.clone())
+                    };
+                    crate::panels::open_live_activity(&name, lt, None);
+                } else {
+                    crate::panels::open(&name, panel);
+                }
+            };
             if late {
-                set_timeout(Duration::from_millis(1500), move || {
-                    crate::panels::open(&name, panel)
-                });
+                set_timeout(Duration::from_millis(1500), open_fn);
             } else {
-                crate::panels::open(&name, panel);
+                open_fn();
             }
         }
         let view = match part.as_str() {
@@ -216,10 +263,65 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
             },
             "dock" => crate::dock::view(output, signal(InputRegion::Full)),
             "lock" => crate::lock::view(output),
-            "launcher" | "control-center" | "quick-settings" | "notification-center"
-            | "calendar" | "clipboard" | "media" | "power" => {
+            "launcher"
+            | "control-center"
+            | "quick-settings"
+            | "notification-center"
+            | "calendar"
+            | "clipboard"
+            | "power"
+            | "live-activity" => {
                 let panel = crate::panels::Panel::from_name(&part).unwrap();
                 crate::panels::view(output, panel)
+            }
+            // Hears what plays, as the blobs of the player do.
+            // The bar with its islands, to see one become the other: `--at 1500=ai:claude-code`,
+            // any number of times, opens an island then; `--at 3000=close` closes it.
+            "islands" => {
+                crate::spectrum::install();
+                for (i, _) in args.iter().enumerate().filter(|(_, a)| *a == "--at") {
+                    let Some((ms, target)) = args.get(i + 1).and_then(|s| s.split_once('=')) else {
+                        continue;
+                    };
+                    let name = output.name.clone();
+                    let target = target.to_owned();
+                    set_timeout(
+                        Duration::from_millis(ms.parse().unwrap_or(0)),
+                        move || match target.split_once(':') {
+                            _ if target == "close" => crate::panels::close(),
+                            Some(("overflow", n)) => crate::panels::open_live_activity(
+                                &name,
+                                crate::panels::LiveTarget::Overflow(n.parse().unwrap_or(0)),
+                                None,
+                            ),
+                            _ => crate::panels::open_live_activity(
+                                &name,
+                                crate::panels::LiveTarget::Activity(target.clone()),
+                                None,
+                            ),
+                        },
+                    );
+                }
+                div()
+                    .size_full()
+                    .relative()
+                    .child({
+                        let bar = div().absolute();
+                        let bar = match at.side() {
+                            placement::PanelSide::Below => bar.top(0.0_f32).left(0.0_f32).w_full(),
+                            placement::PanelSide::Left => bar.top(0.0_f32).left(0.0_f32).h_full(),
+                            placement::PanelSide::Right => bar.top(0.0_f32).right(0.0_f32).h_full(),
+                        };
+                        let bar = if at.is_vertical() {
+                            bar.w(placement::WIDTH as f32)
+                        } else {
+                            bar.h(placement::HEIGHT as f32)
+                        };
+                        bar.child(crate::bar::view(output.clone(), at))
+                    })
+                    .child(div().absolute().inset(0.0).pointer_events_none().child(
+                        crate::panels::view(output, crate::panels::Panel::LiveActivity),
+                    ))
             }
             "source-pick" => crate::panels::view(output, crate::panels::Panel::SourcePick),
             _ => div().child("unknown part"),
@@ -348,7 +450,17 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
         });
     }
     let _ = ui.wait_for_images(Duration::from_secs(5));
-    step(&mut ui, &mut now, ms / 16);
+    if let Some((x, y)) = pointer {
+        // Again on the way, for what has only opened by then.
+        step(&mut ui, &mut now, ms / 32);
+        ui.handle_event(WindowEvent::PointerMoved {
+            position: to_physical((x + 1.0, y)),
+            modifiers: m,
+        });
+        step(&mut ui, &mut now, ms / 32);
+    } else {
+        step(&mut ui, &mut now, ms / 16);
+    }
     for i in 0..=frames {
         if i > 0 {
             step(&mut ui, &mut now, (every / 16).max(1));

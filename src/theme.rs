@@ -116,7 +116,8 @@ pub fn draft() -> Signal<Option<ColorDraft>> {
 
 /// Changes the draft, starting it from the settings when nothing was held.
 pub fn edit_draft(f: impl FnOnce(&mut ColorDraft)) {
-    let mut d = untrack(|| draft().get()).unwrap_or_else(|| untrack(|| settings().with(ColorDraft::of)));
+    let mut d =
+        untrack(|| draft().get()).unwrap_or_else(|| untrack(|| settings().with(ColorDraft::of)));
     f(&mut d);
     draft().set(Some(d));
 }
@@ -152,13 +153,19 @@ pub fn is_dark() -> bool {
 
 /// How much of the color goes into the glass now, as a factor on the mixes made for the default.
 fn accent_factor() -> f32 {
-    let a = draft().get().map(|d| d.accent).unwrap_or_else(|| settings().with(|s| s.accent));
+    let a = draft()
+        .get()
+        .map(|d| d.accent)
+        .unwrap_or_else(|| settings().with(|s| s.accent));
     a / ACCENT_DEFAULT
 }
 
 /// The tint now (0..1).
 fn tint_now() -> f32 {
-    draft().get().map(|d| d.tint).unwrap_or_else(|| settings().with(|s| s.tint))
+    draft()
+        .get()
+        .map(|d| d.tint)
+        .unwrap_or_else(|| settings().with(|s| s.tint))
 }
 
 /// A mix made for the default accent, at the accent chosen.
@@ -201,8 +208,16 @@ pub fn iced(c: Color) -> Color {
     rgb((lerp(c.r, end.r) << 16) | (lerp(c.g, end.g) << 8) | lerp(c.b, end.b)).with_alpha(c.a)
 }
 
+/// The color `t` of the way from `a` to `b`.
+pub fn mix_rgb(a: Color, b: Color, t: f32) -> Color {
+    let at = |a: f32, b: f32| ((a + (b - a) * t).clamp(0.0, 1.0) * 255.0).round() as u32;
+    rgb((at(a.r, b.r) << 16) | (at(a.g, b.g) << 8) | at(a.b, b.b))
+}
+
 /// Follows the settings, the picker's draft and the time of day. Call once, from the root.
 pub fn install() {
+    // The expanding circles of Material: presses brighten and give way instead (`ui::pressable`).
+    anti_webui_md3e::components::set_ripples(false);
     let dark = memo(move || match settings().with(|s| s.mode) {
         ThemeMode::Light => false,
         ThemeMode::Dark => true,
@@ -289,7 +304,12 @@ pub fn glass_tint(base: Color, accent: Color, mix: f32, alpha: f32) -> Color {
 pub fn pill_bg(alpha_dark: f32) -> Color {
     let c = colors();
     if is_dark() {
-        iced(glass_tint(c.surface_container, c.primary, accent_mix(0.24), alpha_dark))
+        iced(glass_tint(
+            c.surface_container,
+            c.primary,
+            accent_mix(0.24),
+            alpha_dark,
+        ))
     } else {
         iced(glass_tint(
             rgb(0xffffff),
@@ -304,9 +324,19 @@ pub fn pill_bg(alpha_dark: f32) -> Color {
 pub fn frosted_panel_bg() -> Color {
     let c = colors();
     if is_dark() {
-        iced(glass_tint(c.surface_container, c.primary, accent_mix(0.16), 0.36))
+        iced(glass_tint(
+            c.surface_container,
+            c.primary,
+            accent_mix(0.16),
+            0.36,
+        ))
     } else {
-        iced(glass_tint(rgb(0xffffff), c.primary_container, accent_mix(0.26), 0.36))
+        iced(glass_tint(
+            rgb(0xffffff),
+            c.primary_container,
+            accent_mix(0.26),
+            0.36,
+        ))
     }
 }
 
@@ -355,24 +385,102 @@ pub fn frosted_panel_shadows() -> Vec<BoxShadow> {
 pub fn crystal_menu_bg() -> Color {
     let c = colors();
     if is_dark() {
-        iced(glass_tint(c.surface_container, c.primary, accent_mix(0.16), 0.42))
+        iced(glass_tint(
+            c.surface_container,
+            c.primary,
+            accent_mix(0.16),
+            0.42,
+        ))
     } else {
-        iced(glass_tint(rgb(0xffffff), c.primary_container, accent_mix(0.26), 0.42))
+        iced(glass_tint(
+            rgb(0xffffff),
+            c.primary_container,
+            accent_mix(0.26),
+            0.42,
+        ))
     }
 }
 
 /// Translucent M3 primary hover/open-submenu pill over Crystal Ice menus.
 pub fn crystal_menu_hover() -> Color {
-    colors().primary.with_alpha(if is_dark() { 0.26 } else { 0.22 })
+    colors()
+        .primary
+        .with_alpha(if is_dark() { 0.26 } else { 0.22 })
 }
 
 /// 1px inset group divider hairline inside a unified Crystal Ice menu card.
 pub fn crystal_menu_separator() -> Color {
-    colors().on_surface.with_alpha(if is_dark() { 0.12 } else { 0.10 })
+    colors()
+        .on_surface
+        .with_alpha(if is_dark() { 0.12 } else { 0.10 })
+}
+
+/// The colors of the Live Activities: the same in the light and the dark mode, since their glass is
+/// always dark.
+pub const LIVE_BLUE: u32 = 0x8ecbff;
+/// Something waits for an answer, or is held.
+pub const LIVE_ASK: u32 = 0xffc069;
+pub const LIVE_DONE: u32 = 0x7fe0ae;
+pub const LIVE_FAIL: u32 = 0xff8590;
+pub const PAC_YELLOW: u32 = 0xffd84d;
+
+/// The sheet of dark glass an island is.
+pub const GLASS: u32 = 0x0b0e14;
+/// ShojiWM blurs what is behind a layer where that is at least 0.46 opaque
+/// (`layer-frost-mask.frag`), so the glass has to be over that and its shadow under 0.24.
+pub const GLASS_ALPHA: f32 = 0.52;
+pub const GLASS_SHADOW: f32 = 0.18;
+
+/// Text and glyphs on the glass.
+pub fn live_fg() -> Color {
+    Color::WHITE
+}
+
+/// What says less than the rest of a row.
+pub fn live_muted() -> Color {
+    Color::WHITE.with_alpha(0.62)
+}
+
+/// The part of a line or graph that is still to come.
+pub fn live_faint() -> Color {
+    Color::WHITE.with_alpha(0.16)
+}
+
+/// The pills of the bar: opaque, as glass on the bar's glass would be hard to read.
+pub fn live_pill_bg() -> Color {
+    rgb(0x0d1017)
+}
+
+pub fn live_pill_shadows() -> Vec<BoxShadow> {
+    vec![
+        BoxShadow {
+            spread: 1.0,
+            color: Color::WHITE.with_alpha(0.12),
+            inset: true,
+            ..Default::default()
+        },
+        BoxShadow {
+            offset_y: 2.0,
+            blur: 8.0,
+            color: Color::BLACK.with_alpha(0.30),
+            ..Default::default()
+        },
+    ]
 }
 
 /// A color as `0xRRGGBB`.
 pub fn hex_of(c: Color) -> u32 {
     let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u32;
     (byte(c.r) << 16) | (byte(c.g) << 8) | byte(c.b)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_glass_of_an_island_is_blurred_behind() {
+        // `mask_low` and `mask_high` of `LAYER_ISLAND_FROST` in ShojiWM's `index.tsx`.
+        const { assert!(GLASS_SHADOW < 0.24 && GLASS_ALPHA > 0.46) };
+    }
 }

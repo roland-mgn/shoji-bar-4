@@ -3,12 +3,15 @@
 
 use crate::panels::{self, Panel};
 use crate::placement::{self, BarPlacement};
+use anti_webui::core::geometry::RectI;
 use anti_webui::prelude::*;
 use anti_webui::shell::prelude::*;
 use std::cell::Cell;
 use std::time::Duration;
 
 const PANEL_EXIT_TIME: Duration = Duration::from_millis(380);
+/// The drops say themselves when they are back in the bar; this is only for if they don't.
+const ISLAND_EXIT_TIME: Duration = Duration::from_millis(1100);
 const NOTIFICATION_HEIGHT: i32 = 560;
 
 /// A domain-level layer request, before Wayland options are derived.
@@ -23,6 +26,8 @@ pub(crate) struct Request {
 pub(crate) enum RequestKind {
     Bar(BarPlacement),
     Panel(Panel),
+    /// What takes the clicks outside the Live Activity islands, under their layer.
+    Catcher,
     Notifications,
 }
 
@@ -40,6 +45,15 @@ impl Request {
             output: Some(output),
             namespace: format!("shoji-bar-4-{}", panel.name()),
             kind: RequestKind::Panel(panel),
+        }
+    }
+
+    fn catcher(output: Output) -> Self {
+        Self {
+            output: Some(output),
+            // As ShojiWM knows it: there is nothing on it to blur behind.
+            namespace: "no_blur".to_owned(),
+            kind: RequestKind::Catcher,
         }
     }
 
@@ -61,6 +75,11 @@ impl Request {
                 .exclusive(Exclusive::Ignore)
                 // And Escape, without clicking it first.
                 .keyboard(Keyboard::Exclusive),
+            RequestKind::Catcher => LayerOptions::new()
+                .layer(Layer::Top)
+                .anchor(Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT)
+                .exclusive(Exclusive::Ignore)
+                .input_region(InputRegion::Empty),
             RequestKind::Notifications => LayerOptions::new()
                 .layer(Layer::Overlay)
                 .anchor(Anchor::TOP | Anchor::RIGHT)
@@ -166,6 +185,21 @@ pub(crate) fn open_bar<A: Adapter>(output: Output, adapter: A) {
     });
 }
 
+/// Returns an input region covering the whole output minus the bar strip so clicks on top-bar
+/// pills pass straight through in a single click while a non-veiled panel is open.
+pub(crate) fn non_bar_input_region(width: i32, height: i32, at: BarPlacement) -> InputRegion {
+    if width <= 0 || height <= 0 {
+        return InputRegion::Full;
+    }
+    let t = at.thickness();
+    let rect = match at.side() {
+        crate::placement::PanelSide::Below => RectI::new(0, t, width, (height - t).max(1)),
+        crate::placement::PanelSide::Left => RectI::new(t, 0, (width - t).max(1), height),
+        crate::placement::PanelSide::Right => RectI::new(0, 0, (width - t).max(1), height),
+    };
+    InputRegion::Rects(vec![rect])
+}
+
 /// Keeps every panel's layer mounted while it opens, remains open and closes.
 pub(crate) fn install_panels<A: Adapter>(output: Output, adapter: A) {
     for panel in Panel::ALL {
@@ -177,6 +211,18 @@ fn install_panel<A: Adapter>(output: Output, panel: Panel, adapter: A) {
     let invocation = panels::invocation(&output, panel);
     let wanted = memo(move || invocation.get().is_some());
     let mounted = signal(false);
+    let islands = panel == Panel::LiveActivity;
+    if islands {
+        let name = output.name.clone();
+        let area = memo(move || !crate::liquid::area(&name).is_empty());
+        let had = Cell::new(false);
+        effect(move || {
+            let there = area.get();
+            if had.replace(there) && !there && !untrack(|| wanted.get()) {
+                mounted.set(false);
+            }
+        });
+    }
     let pending: Cell<Option<Timeout>> = Cell::new(None);
     effect(move || {
         if let Some(t) = pending.take() {
@@ -185,7 +231,12 @@ fn install_panel<A: Adapter>(output: Output, panel: Panel, adapter: A) {
         if wanted.get() {
             mounted.set(true);
         } else if mounted.get_untracked() {
-            pending.set(Some(set_timeout(PANEL_EXIT_TIME, move || {
+            let time = if islands {
+                ISLAND_EXIT_TIME
+            } else {
+                PANEL_EXIT_TIME
+            };
+            pending.set(Some(set_timeout(time, move || {
                 if !untrack(|| wanted.get()) {
                     mounted.set(false);
                 }
@@ -200,23 +251,68 @@ fn install_panel<A: Adapter>(output: Output, panel: Panel, adapter: A) {
         }
         let request = Request::panel(output.clone(), panel);
         let content_output = output.clone();
+        let surf_size = signal((output.logical_size.width, output.logical_size.height));
+        let catcher = islands.then(|| {
+            untrack(|| {
+                adapter.open(
+                    Request::catcher(output.clone()),
+                    Box::new(move || {
+                        panels::catcher()
+                            .on_resized(move |w, h| {
+                                surf_size.set_if_changed((w.round() as i32, h.round() as i32));
+                            })
+                            .into_view()
+                    }),
+                )
+            })
+        });
         // Not built again when the placement changes, so what is open in it stays as it is.
         let layer = untrack(|| {
             adapter.open(
                 request,
                 Box::new(move || {
                     panels::surface_at(content_output, panel, wanted, invocation, placement)
+                        .on_resized(move |w, h| {
+                            let next = (w.round() as i32, h.round() as i32);
+                            if next.0 > 0 && next.1 > 0 && surf_size.get_untracked() != next {
+                                surf_size.set(next);
+                            }
+                        })
                         .into_view()
                 }),
             )
         });
-        // While it closes, clicks go to what is under it.
+        // While it closes, clicks go to what is under it. While a non-veiled bar panel is open,
+        // clicks on the bar itself pass straight through for true 1-click pill switching.
+        let name = output.name.clone();
         effect(move || {
-            layer.set_input_region(if wanted.get() {
+            let around = || {
+                let (w, h) = surf_size.get();
+                non_bar_input_region(w, h, placement.get())
+            };
+            if let Some(catcher) = &catcher {
+                catcher.set_input_region(if wanted.get() {
+                    around()
+                } else {
+                    InputRegion::Empty
+                });
+                // Also while they close: ShojiWM only blurs behind this part.
+                let on = crate::liquid::area(&name);
+                layer.set_input_region(if on.is_empty() {
+                    InputRegion::Empty
+                } else {
+                    InputRegion::Rects(on)
+                });
+                return;
+            }
+            let region = if !wanted.get() {
+                InputRegion::Empty
+            } else if panel.veiled() {
                 InputRegion::Full
             } else {
-                InputRegion::Empty
-            });
+                around()
+            };
+            layer.set_input_region(region);
         });
     });
 }
@@ -414,7 +510,10 @@ mod tests {
             recording.records.borrow()[0].request.kind,
             RequestKind::Panel(Panel::Calendar)
         ));
-        assert_eq!(recording.records.borrow()[0].inputs, [InputRegion::Full]);
+        assert_eq!(
+            recording.records.borrow()[0].inputs,
+            [non_bar_input_region(0, 0, BarPlacement::new(crate::settings::BarPosition::Top))]
+        );
 
         crate::settings::settings().update(|s| s.mode = ThemeMode::Light);
         assert_eq!(recording.len(), 1);
@@ -464,5 +563,26 @@ mod tests {
         );
         panels::close();
         owner.dispose();
+    }
+
+    #[test]
+    fn non_bar_input_region_excludes_bar_strip_for_all_edges() {
+        use crate::settings::BarPosition;
+        assert_eq!(
+            non_bar_input_region(1600, 1000, BarPlacement::new(BarPosition::Top)),
+            InputRegion::Rects(vec![RectI::new(0, 36, 1600, 964)])
+        );
+        assert_eq!(
+            non_bar_input_region(1600, 1000, BarPlacement::new(BarPosition::Left)),
+            InputRegion::Rects(vec![RectI::new(52, 0, 1548, 1000)])
+        );
+        assert_eq!(
+            non_bar_input_region(1600, 1000, BarPlacement::new(BarPosition::Right)),
+            InputRegion::Rects(vec![RectI::new(0, 0, 1548, 1000)])
+        );
+        assert_eq!(
+            non_bar_input_region(0, 0, BarPlacement::new(BarPosition::Top)),
+            InputRegion::Full
+        );
     }
 }

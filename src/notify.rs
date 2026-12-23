@@ -282,8 +282,20 @@ fn watch_server(t: Tracking) {
     let Some(server) = server() else {
         return;
     };
+    let seen_for_ai = std::cell::RefCell::new(HashSet::<SeenKey>::new());
     effect(move || {
         let list = server.notifications();
+        {
+            let mut seen = seen_for_ai.borrow_mut();
+            let live_keys: HashSet<SeenKey> = list.iter().map(Kept::seen_key).collect();
+            for n in &list {
+                if seen.insert(n.seen_key()) {
+                    crate::ai_activities::ingest_notification(n);
+                }
+            }
+            seen.retain(|k| live_keys.contains(k));
+            crate::ai_activities::notifications_gone(|id| list.iter().any(|n| n.id == id));
+        }
         let next = t
             .history
             .with_untracked(|h| reconcile(h, &list, Instant::now()));
@@ -380,9 +392,14 @@ pub(crate) fn not_hushed<T: Kept>(popups: Vec<T>, hushed: &HashSet<u32>) -> Vec<
         .collect()
 }
 
-/// The pop-ups to be on the screen: the server's, less those the notification center took.
+/// The pop-ups to be on the screen: the server's, less those promoted into Live Activities and
+/// those the notification center took.
 pub fn visible_popups(server: &NotificationServer) -> Vec<Notification> {
-    let popups = server.popups();
+    let popups = server
+        .popups()
+        .into_iter()
+        .filter(|n| !crate::live_activities::owns_notification(n))
+        .collect();
     tracking().hushed.with(|h| not_hushed(popups, h))
 }
 

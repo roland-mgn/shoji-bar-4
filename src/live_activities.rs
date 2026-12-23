@@ -1,0 +1,2407 @@
+//! The Live Activities of the bar: what goes on, as one pill each beside the tray. A click turns a
+//! pill into its island (`liquid`, `live_activity_panel`).
+//!
+//! Aggregates 7 producers:
+//! 1. NVIDIA RTX Awake (sysfs `runtime_status`, zero GPU wakeup) — priority 100
+//! 2. AI Assistants (`Antigravity`, `Claude Code`, `Claude Desktop`, `Codex`, Web AIs) — priority 95 urgent / 82 active
+//! 3. Privacy & Recording (`Screen`, `Camera`, `Microphone`) — priority 90
+//! 4. Now Playing (MPRIS media + cached album art + real FFT equalizer) — priority 75
+//! 5. Rust builds (`cargo`, whoever starts it) — priority 94 failed / 80 active
+//! 6. Downloads & Transfers (`Zen`, `Dolphin/KIO`, `Steam`, `pacman`, strict D-Bus) — priority 45
+//! 7. Scriptable IPC Activities (`shoji-bar-4 msg activity ...`) — default priority 30
+//!
+//! 3–5 pills sit inline next to the tray depending on bar width
+//! (clamped so `clock_island` stays dead-center); extras collapse behind a `« +N` overflow pill.
+
+use crate::ai_activities;
+use crate::brand_icons::{self, Glyph};
+use crate::control_center::Page;
+use crate::liquid::{self, OVERFLOW};
+use crate::menu::{CrystalMenuStyle, crystal_item, crystal_menu_fn};
+use crate::now_playing;
+use crate::panels::{LiveTarget, toggle_live_activity};
+use crate::placement::{AnchorPoint, BarPlacement, PanelSide};
+use crate::privacy;
+use crate::settings::settings;
+use crate::theme::{LIVE_BLUE, LIVE_FAIL, TextStyle, live_fg, live_pill_bg, live_pill_shadows};
+use crate::ui::*;
+use anti_webui::prelude::*;
+use anti_webui::shell::prelude::*;
+use anti_webui::shell::{AudioStream, Notification};
+use anti_webui_md3e::icons::{self, Symbol};
+use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, HashSet};
+use std::path::Path;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+const PILL_HEIGHT: f32 = ISLAND;
+const VERTICAL_PILL: f32 = 40.0;
+const PEEK_DURATION: Duration = Duration::from_millis(3800);
+const PEEK_MAX_WIDTH: f32 = 190.0;
+const STARTUP_PEEK_GRACE: Duration = Duration::from_millis(1500);
+const STREAM_CLAIM_GRACE: Duration = Duration::from_millis(1500);
+/// How long the last title stays when a player has none.
+const TITLE_HOLD: Duration = Duration::from_millis(2500);
+const STREAM_NEW_DEBOUNCE: Duration = Duration::from_millis(750);
+const VOL_STEP: f64 = 0.02;
+const VOL_TARGET_HOLD: Duration = Duration::from_millis(1500);
+
+fn volume_base(pending: Option<(f64, Instant)>, reported: f64, now: Instant) -> f64 {
+    match pending {
+        Some((val, at)) if now.saturating_duration_since(at) < VOL_TARGET_HOLD => val,
+        _ => reported,
+    }
+}
+
+fn stepped_volume(base: f64, steps: i32) -> f64 {
+    ((base + steps as f64 * VOL_STEP).clamp(0.0, 1.0) * 100.0).round() / 100.0
+}
+
+fn peek_open_spring() -> Spring {
+    Spring::from_ratio(220.0, 0.88)
+}
+
+fn peek_close_spring() -> Spring {
+    Spring::from_ratio(200.0, 0.96)
+}
+const BAR_TEXT: TextStyle = TextStyle {
+    size: 12.5,
+    line_height: 16.0,
+    letter_spacing: 0.1,
+    weight: 500,
+};
+
+pub const PRIORITY_GPU: u8 = 100;
+pub const PRIORITY_AI_URGENT: u8 = 95;
+pub const PRIORITY_PRIVACY: u8 = 90;
+pub const PRIORITY_AI: u8 = 82;
+/// A build that failed waits for someone, as an AI with a question does.
+pub const PRIORITY_CARGO_FAILED: u8 = 94;
+pub const PRIORITY_CARGO: u8 = 80;
+pub const PRIORITY_MEDIA: u8 = 75;
+pub const PRIORITY_PROGRESS: u8 = 45;
+pub const PRIORITY_IPC_DEFAULT: u8 = 30;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ActivityKind {
+    Privacy,
+    Ai,
+    Cargo,
+    Transfers,
+    Ipc,
+    Media,
+    Gpu,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct IpcActivity {
+    pub id: String,
+    pub title: String,
+    pub trailing: String,
+    pub body: String,
+    pub progress: Option<u8>,
+    pub accent: Option<u32>,
+    pub icon: Option<String>,
+    pub priority: u8,
+    pub cmd: Option<String>,
+    pub expires_at: Option<Instant>,
+    pub revision: u64,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ActivitySummary {
+    pub id: String,
+    pub kind: ActivityKind,
+    pub priority: u8,
+    pub order: usize,
+    pub accent: Color,
+    pub label: String,
+    pub session_key: String,
+    pub peek_token: String,
+    pub peek_text: Option<String>,
+}
+
+struct Registry {
+    ipc: Signal<Vec<IpcActivity>>,
+    ipc_timers: RefCell<HashMap<String, Timeout>>,
+    ipc_rev: Cell<u64>,
+    hidden: Signal<HashSet<(String, String)>>,
+    gpu_since: Signal<Option<Instant>>,
+    demo_gpu: Signal<bool>,
+    last_player_title: RefCell<HashMap<String, (String, Option<Instant>)>>,
+    claimed_streams: RefCell<HashMap<String, (u32, Instant)>>,
+    first_seen_streams: RefCell<HashMap<u32, Instant>>,
+    stream_settle_rev: Signal<u64>,
+    stream_settle_owner: RefCell<Option<Owner>>,
+    boot_at: Instant,
+    peek_enabled: Cell<bool>,
+}
+
+thread_local! {
+    static REG: Cell<Option<&'static Registry>> = const { Cell::new(None) };
+}
+
+fn reg() -> &'static Registry {
+    REG.with(|cell| {
+        if let Some(r) = cell.get() {
+            return r;
+        }
+        let (r, _) = create_root(|| {
+            let gpu_sig = crate::gpu::nvidia_active();
+            let initial_since = gpu_sig.get_untracked().then(Instant::now);
+            let gpu_since = signal(initial_since);
+            effect(move || {
+                if gpu_sig.get() {
+                    if gpu_since.get_untracked().is_none() {
+                        gpu_since.set(Some(Instant::now()));
+                    }
+                } else {
+                    gpu_since.set(None);
+                }
+            });
+            let r = Box::leak(Box::new(Registry {
+                ipc: signal(Vec::new()),
+                ipc_timers: RefCell::new(HashMap::new()),
+                ipc_rev: Cell::new(1),
+                hidden: signal(HashSet::new()),
+                gpu_since,
+                demo_gpu: signal(false),
+                last_player_title: RefCell::new(HashMap::new()),
+                claimed_streams: RefCell::new(HashMap::new()),
+                first_seen_streams: RefCell::new(HashMap::new()),
+                stream_settle_rev: signal(0),
+                stream_settle_owner: RefCell::new(None),
+                boot_at: Instant::now(),
+                peek_enabled: Cell::new(true),
+            }));
+            r as &'static Registry
+        });
+        cell.set(Some(r));
+        r
+    })
+}
+
+/// Ensures the registry watches GPU state and MPRIS artwork history.
+pub fn install() {
+    let _ = reg();
+    create_root(move || {
+        effect(move || {
+            for p in now_playing::players() {
+                crate::media_panel::remember_player_art(&p);
+            }
+        });
+    });
+    crate::browser_bridge::request_sync_media();
+}
+
+/// Ensures an accent color remains vibrant and readable on the dark pills.
+pub fn ensure_contrast(c: Color) -> Color {
+    let lum = 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b;
+    if lum >= 0.48 {
+        return c;
+    }
+    let t = ((0.62 - lum) / 0.62).clamp(0.0, 0.65);
+    let lift = |ch: f32| ((ch + (1.0 - ch) * t).clamp(0.0, 1.0) * 255.0).round() as u32;
+    rgb((lift(c.r) << 16) | (lift(c.g) << 8) | lift(c.b))
+}
+
+/// Resolves a symbolic icon name (used by IPC) to a verified Material Symbols constant.
+pub fn resolve_icon(name: Option<&str>) -> &'static Symbol {
+    match name.map(|s| s.to_ascii_lowercase()).as_deref() {
+        Some("build" | "compile" | "cargo") => icons::BUILD,
+        Some("download" | "dl") => icons::DOWNLOAD,
+        Some("terminal" | "shell" | "cli") => icons::TERMINAL,
+        Some("timer" | "clock") => icons::TIMER,
+        Some("stopwatch") => icons::AV_TIMER,
+        Some("info") => icons::INFO,
+        Some("warning" | "warn" | "error" | "alert") => icons::ERROR,
+        Some("check" | "done" | "ok") => icons::CHECK,
+        Some("music" | "media" | "audio") => icons::MUSIC_NOTE,
+        Some("gpu" | "rtx" | "memory") => icons::MEMORY,
+        Some("sync" | "refresh" | "update") => icons::REPLAY,
+        Some("flag") => icons::FLAG_CIRCLE,
+        Some("mic") => icons::MIC,
+        Some("camera" | "video") => icons::VIDEOCAM,
+        Some("screen" | "record") => icons::SCREEN_SHARE,
+        _ => icons::BOLT,
+    }
+}
+
+/// Returns `true` when `n` is actively promoted into the Transfers pill, so
+/// `notify::visible_popups` suppresses duplicate top-right toast popups.
+pub fn owns_notification(n: &Notification) -> bool {
+    crate::transfers::owns_notification(n)
+}
+
+/// Live IPC activity management.
+pub fn set_ipc(mut spec: IpcActivity) {
+    let r = reg();
+    let rev = r.ipc_rev.get();
+    r.ipc_rev.set(rev + 1);
+    spec.revision = rev;
+    let id = spec.id.clone();
+
+    if let Some(old) = r.ipc_timers.borrow_mut().remove(&id) {
+        old.cancel();
+    }
+    if let Some(exp) = spec.expires_at {
+        let wait = exp.saturating_duration_since(Instant::now());
+        let rm_id = id.clone();
+        let handle = set_timeout(wait, move || {
+            remove_ipc(&rm_id);
+        });
+        r.ipc_timers.borrow_mut().insert(id.clone(), handle);
+    }
+
+    r.ipc.update(|list| {
+        if let Some(existing) = list.iter_mut().find(|a| a.id == id) {
+            *existing = spec;
+        } else {
+            list.push(spec);
+        }
+    });
+}
+
+pub fn remove_ipc(id: &str) -> bool {
+    let r = reg();
+    if let Some(old) = r.ipc_timers.borrow_mut().remove(id) {
+        old.cancel();
+    }
+    let mut removed = false;
+    r.ipc.update(|list| {
+        let before = list.len();
+        list.retain(|a| a.id != id);
+        removed = list.len() != before;
+    });
+    removed
+}
+
+pub fn clear_ipc() {
+    let r = reg();
+    for (_, t) in r.ipc_timers.borrow_mut().drain() {
+        t.cancel();
+    }
+    r.ipc.set(Vec::new());
+}
+
+pub fn list_ipc() -> Vec<IpcActivity> {
+    reg().ipc.get()
+}
+
+pub fn gpu_awake_since() -> Option<Instant> {
+    let r = reg();
+    if r.demo_gpu.get() {
+        return Some(
+            Instant::now()
+                .checked_sub(Duration::from_secs(252))
+                .unwrap_or_else(Instant::now),
+        );
+    }
+    r.gpu_since.get()
+}
+
+/// Inspects `/proc/<pid>/fd` symlinks for open `/dev/nvidia*` handles.
+/// Called strictly on demand inside the expanded RTX dropdown card when the dGPU is already active.
+pub fn nvidia_clients() -> Vec<(u32, String)> {
+    if !Path::new("/dev/nvidia0").exists() && !Path::new("/dev/nvidiactl").exists() {
+        return Vec::new();
+    }
+    let Ok(procs) = std::fs::read_dir("/proc") else {
+        return Vec::new();
+    };
+    let my_pid = std::process::id();
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+
+    for entry in procs.flatten() {
+        let name = entry.file_name();
+        let Some(pid_str) = name.to_str() else {
+            continue;
+        };
+        let Ok(pid) = pid_str.parse::<u32>() else {
+            continue;
+        };
+        if pid == my_pid {
+            continue;
+        }
+        let Ok(fds) = std::fs::read_dir(entry.path().join("fd")) else {
+            continue;
+        };
+        let uses_nvidia = fds.flatten().any(|fd| {
+            std::fs::read_link(fd.path())
+                .map(|t| t.to_string_lossy().starts_with("/dev/nvidia"))
+                .unwrap_or(false)
+        });
+        if uses_nvidia && seen.insert(pid) {
+            let comm = std::fs::read_to_string(entry.path().join("comm"))
+                .map(|s| s.trim().to_owned())
+                .unwrap_or_else(|_| format!("PID {pid}"));
+            out.push((pid, comm));
+        }
+    }
+    out.sort_by(|a, b| a.1.to_lowercase().cmp(&b.1.to_lowercase()));
+    out
+}
+
+/// Session Hide management: hides only `(id, session_key)` so restarting the task reappears.
+pub fn hide(id: impl Into<String>, session_key: impl Into<String>) {
+    reg().hidden.update(|set| {
+        set.insert((id.into(), session_key.into()));
+    });
+}
+
+pub fn unhide_all() {
+    reg().hidden.set(HashSet::new());
+}
+
+pub fn hidden_count() -> usize {
+    let all = all_activities();
+    let live_keys: HashSet<(String, String)> =
+        all.into_iter().map(|a| (a.id, a.session_key)).collect();
+    reg()
+        .hidden
+        .with(|set| set.iter().filter(|k| live_keys.contains(*k)).count())
+}
+
+pub fn counts() -> (usize, usize) {
+    let all = all_activities();
+    let total = all.len();
+    let visible = filter_visible(&all, &reg().hidden.get()).len();
+    (visible, total)
+}
+
+/// All currently active (unfiltered by session Hide) activities, sorted by priority descending.
+pub fn all_activities() -> Vec<ActivitySummary> {
+    let cfg = settings().with(|s| s.live_activities);
+    let r = reg();
+    let default_accent = rgb(LIVE_BLUE);
+    let mut out = Vec::new();
+    let mut order = 0usize;
+    let mut push = |mut a: ActivitySummary| {
+        a.order = order;
+        order += 1;
+        out.push(a);
+    };
+
+    // 1. AI Assistants (one pill per AI provider; urgent `needs_input` promotes to priority 95)
+    if cfg.ai {
+        for p in ai_activities::provider_pills() {
+            let priority = if p.needs_input {
+                PRIORITY_AI_URGENT
+            } else {
+                PRIORITY_AI
+            };
+            push(ActivitySummary {
+                id: format!("ai:{}", p.slug),
+                kind: ActivityKind::Ai,
+                priority,
+                order: 0,
+                accent: p.accent,
+                label: p.label,
+                session_key: p.session_key,
+                peek_token: p.peek_token,
+                peek_text: p.peek_text,
+            });
+        }
+    }
+
+    // 2. Privacy & Recording (priority 90)
+    if cfg.privacy {
+        let p = privacy::state().get();
+        let kind_states = privacy::active_kind_states(&p.entries);
+        if let Some(&(primary_kind, _)) = kind_states.first() {
+            let accent = kind_states
+                .iter()
+                .find(|(_, muted)| !muted)
+                .map(|(k, _)| privacy::accent_for(*k))
+                .unwrap_or_else(privacy::muted_color);
+            let label = if kind_states.len() > 1 {
+                "Capture".into()
+            } else {
+                primary_kind.peek_label().into()
+            };
+            let peek_text = p
+                .last_added
+                .as_ref()
+                .map(|(k, app)| format!("{} · {app}", k.peek_label()))
+                .or_else(|| {
+                    p.entries
+                        .first()
+                        .map(|e| format!("{} · {}", e.kind.peek_label(), e.app))
+                });
+            let started_key = p
+                .started_at
+                .map(|s| format!("{s:?}"))
+                .unwrap_or_else(|| "active".into());
+            push(ActivitySummary {
+                id: "privacy".into(),
+                kind: ActivityKind::Privacy,
+                priority: PRIORITY_PRIVACY,
+                order: 0,
+                accent,
+                label,
+                session_key: started_key,
+                peek_token: format!("privacy:{}", p.add_rev),
+                peek_text,
+            });
+        }
+    }
+
+    // Rust builds (priority 80, or 94 when one failed)
+    if cfg.cargo
+        && let Some(b) = crate::cargo_builds::pill()
+    {
+        push(ActivitySummary {
+            id: crate::cargo_builds::ID.into(),
+            kind: ActivityKind::Cargo,
+            priority: if b.failed {
+                PRIORITY_CARGO_FAILED
+            } else {
+                PRIORITY_CARGO
+            },
+            order: 0,
+            accent: rgb(if b.failed {
+                LIVE_FAIL
+            } else {
+                crate::cargo_ship::COMPILED
+            }),
+            label: b.label,
+            session_key: b.session_key,
+            peek_token: b.peek_token,
+            peek_text: b.peek_text,
+        });
+    }
+
+    // 3. Unified Downloads & Transfers pill (priority 45)
+    if cfg.progress
+        && let Some(t) = crate::transfers::pill_summary()
+    {
+        push(ActivitySummary {
+            id: "transfers".into(),
+            kind: ActivityKind::Transfers,
+            priority: PRIORITY_PROGRESS,
+            order: 0,
+            accent: t.accent,
+            label: t.label,
+            session_key: t.session_key,
+            peek_token: t.peek_token,
+            peek_text: t.peek_text,
+        });
+    }
+
+    // 4. Scriptable IPC Activities (default priority 30)
+    if cfg.ipc {
+        for a in r.ipc.get() {
+            let accent = a
+                .accent
+                .map(|hex| ensure_contrast(rgb(hex)))
+                .unwrap_or(default_accent);
+            push(ActivitySummary {
+                id: format!("ipc:{}", a.id),
+                kind: ActivityKind::Ipc,
+                priority: a.priority,
+                order: 0,
+                accent,
+                label: a.title.clone(),
+                session_key: format!("ipc:{}", a.id),
+                peek_token: format!("ipc:{}:{}", a.id, a.title),
+                peek_text: (!a.title.is_empty()).then(|| a.title.clone()),
+            });
+        }
+    }
+
+    // 5. Now Playing (all MPRIS players + simultaneous secondary browser audio streams, priority 50)
+    if cfg.media {
+        let all_players = now_playing::players();
+        let active_names: HashSet<&str> = all_players.iter().map(|p| p.name.as_str()).collect();
+        r.last_player_title
+            .borrow_mut()
+            .retain(|name, _| active_names.contains(name.as_str()));
+
+        let mut players: Vec<(Player, String)> = Vec::new();
+        for p in all_players {
+            let clean = crate::media_panel::clean_media_title(&p.title);
+            let effective = if !now_playing::is_placeholder(&clean) {
+                r.last_player_title
+                    .borrow_mut()
+                    .insert(p.name.clone(), (clean.clone(), None));
+                clean
+            } else if p.status != PlaybackStatus::Stopped {
+                // Between two songs there is no title for a moment, and the one before stays. Any
+                // longer and it is a new song whose name isn't known.
+                let mut last = r.last_player_title.borrow_mut();
+                let held = last.get_mut(&p.name).and_then(|(title, since)| {
+                    let gone = since.get_or_insert_with(Instant::now).elapsed();
+                    let left = TITLE_HOLD.checked_sub(gone).filter(|d| !d.is_zero())?;
+                    schedule_stream_settle(left);
+                    Some(title.clone())
+                });
+                match held {
+                    Some(title) => title,
+                    None if clean.is_empty() => continue,
+                    None => clean,
+                }
+            } else {
+                r.last_player_title.borrow_mut().remove(&p.name);
+                if clean.is_empty() {
+                    continue;
+                }
+                clean
+            };
+            players.push((p, effective));
+        }
+
+        players.sort_by(|(a, _), (b, _)| {
+            let rank = |s: PlaybackStatus| match s {
+                PlaybackStatus::Playing => 0u8,
+                PlaybackStatus::Paused => 1,
+                PlaybackStatus::Stopped => 2,
+            };
+            rank(a.status)
+                .cmp(&rank(b.status))
+                .then(a.name.cmp(&b.name))
+        });
+
+        for (p, clean) in &players {
+            let hint = crate::media_panel::media_source_hint(&now_playing::page(p).0);
+            let accent = hint.accent.map(ensure_contrast).unwrap_or(default_accent);
+            // The same song, whether the page or the tab names it.
+            let song = crate::media_panel::shown_title(clean);
+            let artist = p.artists.join(", ");
+            let peek = short_media_peek_title(clean).map(|base| {
+                if artist.is_empty() {
+                    base
+                } else {
+                    format!("{base} — {artist}")
+                }
+            });
+            push(ActivitySummary {
+                id: format!("media:mpris:{}", p.name),
+                kind: ActivityKind::Media,
+                priority: PRIORITY_MEDIA,
+                order: 0,
+                accent,
+                label: clean.clone(),
+                session_key: format!("media:{}:{}", p.name, song),
+                peek_token: format!("media:{}:{}", p.name, song),
+                peek_text: peek,
+            });
+        }
+
+        let _ = r.stream_settle_rev.get();
+        let streams = audio().streams();
+        let match_info: Vec<PlayerMatchInfo> = players
+            .iter()
+            .map(|(p, title)| PlayerMatchInfo::of(p, title.clone()))
+            .collect();
+        let now = Instant::now();
+        let (extra_streams, next_wait) = {
+            let mut claimed_map = r.claimed_streams.borrow_mut();
+            let mut first_seen = r.first_seen_streams.borrow_mut();
+            select_extra_media_streams_with_grace(
+                &match_info,
+                &streams,
+                &mut claimed_map,
+                &mut first_seen,
+                now,
+            )
+        };
+        if let Some(wait) = next_wait {
+            schedule_stream_settle(wait);
+        }
+        for s in extra_streams {
+            let clean = crate::media_panel::clean_media_title(&s.media_name);
+            let hint = crate::media_panel::media_source_hint(&clean);
+            let accent = hint.accent.map(ensure_contrast).unwrap_or(default_accent);
+            push(ActivitySummary {
+                id: format!("media:stream:{}", s.id),
+                kind: ActivityKind::Media,
+                priority: PRIORITY_MEDIA,
+                order: 0,
+                accent,
+                label: clean.clone(),
+                session_key: format!("media:stream:{}:{}", s.id, clean),
+                peek_token: format!("media:stream:{}:{}", s.id, clean),
+                peek_text: short_media_peek_title(&clean),
+            });
+        }
+    }
+
+    // 6. NVIDIA RTX Awake (priority 30)
+    if cfg.gpu && (r.demo_gpu.get() || crate::gpu::nvidia_active().get()) {
+        let since_key = r
+            .gpu_since
+            .get()
+            .map(|s| format!("{s:?}"))
+            .unwrap_or_else(|| "demo".into());
+        push(ActivitySummary {
+            id: "gpu".into(),
+            kind: ActivityKind::Gpu,
+            priority: PRIORITY_GPU,
+            order: 0,
+            accent: rgb(0x76b900),
+            label: "RTX".into(),
+            session_key: format!("gpu:{since_key}"),
+            peek_token: format!("gpu:{since_key}"),
+            peek_text: Some("RTX 5060 active".into()),
+        });
+    }
+
+    sort_activities(&mut out);
+    out
+}
+
+/// Active activities after removing session-hidden entries.
+pub fn visible_activities() -> Vec<ActivitySummary> {
+    let all = all_activities();
+    let hidden = reg().hidden.get();
+    filter_visible(&all, &hidden)
+}
+
+pub fn parse_media_mpris_id(id: &str) -> Option<&str> {
+    id.strip_prefix("media:mpris:")
+}
+
+pub fn parse_media_stream_id(id: &str) -> Option<u32> {
+    id.strip_prefix("media:stream:")
+        .and_then(|s| s.parse().ok())
+}
+
+/// Strips redundant site suffixes (`| YouTube Music`, `- YouTube`) for compact bar-pill peeks,
+/// returning `None` for empty or site-only placeholder titles.
+fn short_media_peek_title(clean_title: &str) -> Option<String> {
+    let t = clean_title.trim();
+    if now_playing::is_placeholder(t) {
+        return None;
+    }
+    let lower = t.to_ascii_lowercase();
+    let stripped = [
+        " | youtube music",
+        " - youtube music",
+        " - youtube",
+        " | youtube",
+    ]
+    .iter()
+    .find_map(|suffix| {
+        if lower.ends_with(suffix) {
+            Some(t[..t.len() - suffix.len()].trim())
+        } else {
+            None
+        }
+    })
+    .unwrap_or(t);
+    if now_playing::is_placeholder(stripped) {
+        None
+    } else {
+        Some(stripped.to_owned())
+    }
+}
+
+#[derive(Clone, Debug)]
+struct PlayerMatchInfo {
+    name: String,
+    identity: String,
+    title: String,
+    /// The name of its tab.
+    page: String,
+    pid: Option<u32>,
+}
+
+impl PlayerMatchInfo {
+    fn of(p: &Player, title: String) -> Self {
+        Self {
+            name: p.name.clone(),
+            identity: p.identity.clone(),
+            title,
+            page: now_playing::page(p).0,
+            pid: p.pid,
+        }
+    }
+
+    fn is_called(&self, stream_title: &str) -> bool {
+        titles_match(&self.title, stream_title) || titles_match(&self.page, stream_title)
+    }
+
+    /// Whether this could be its sound with only the name of the site on either of them.
+    fn may_be_unnamed(&self, stream_title: &str) -> bool {
+        now_playing::is_placeholder(stream_title) || now_playing::is_placeholder(&self.page)
+    }
+}
+
+fn is_browser_app(app_name: &str) -> bool {
+    let lower = app_name.trim().to_ascii_lowercase();
+    [
+        "zen",
+        "firefox",
+        "librewolf",
+        "floorp",
+        "waterfox",
+        "chromium",
+        "chrome",
+        "brave",
+        "vivaldi",
+        "opera",
+        "edge",
+        "epiphany",
+        "falkon",
+        "tor browser",
+    ]
+    .iter()
+    .any(|b| lower.contains(b))
+}
+
+fn is_generic_stream_name(app_name: &str, media_name: &str) -> bool {
+    let m = crate::media_panel::normalize_media_title(media_name);
+    if m.is_empty() {
+        return true;
+    }
+    let a = app_name.trim().to_ascii_lowercase();
+    if m == a {
+        return true;
+    }
+    matches!(
+        m.as_str(),
+        "audiostream"
+            | "audio stream"
+            | "playback"
+            | "playback stream"
+            | "system sounds"
+            | "notification"
+            | "notifications"
+            | "cubeb"
+            | "output"
+            | "sound"
+            | "webaudio"
+            | "webrtc"
+    )
+}
+
+fn player_matches_stream_app(player: &PlayerMatchInfo, stream: &AudioStream) -> bool {
+    if let (Some(ppid), Some(spid)) = (player.pid, stream.pid)
+        && ppid == spid
+    {
+        return true;
+    }
+    let s_app = stream.app_name.trim().to_ascii_lowercase();
+    if s_app.is_empty() {
+        return false;
+    }
+    let p_id = player.identity.trim().to_ascii_lowercase();
+    let p_name = player.name.trim().to_ascii_lowercase();
+    if !p_id.is_empty() && (p_id == s_app || p_id.contains(&s_app) || s_app.contains(&p_id)) {
+        return true;
+    }
+    if p_name.contains(&s_app) {
+        return true;
+    }
+    if p_name.contains("firefox")
+        && (s_app.contains("zen")
+            || s_app.contains("firefox")
+            || s_app.contains("librewolf")
+            || s_app.contains("floorp"))
+    {
+        return true;
+    }
+    false
+}
+
+fn titles_match(mpris_title: &str, stream_title: &str) -> bool {
+    let a = crate::media_panel::normalize_media_title(mpris_title);
+    let b = crate::media_panel::normalize_media_title(stream_title);
+    if a.is_empty() || b.is_empty() {
+        return false;
+    }
+    if a == b {
+        return true;
+    }
+    // MediaSession-based browsers (e.g. Chromium) may report just the track title in MPRIS while
+    // PipeWire carries the full tab title with a service suffix (" - YouTube", " | YouTube Music").
+    if a.chars().count() >= 3
+        && let Some(rest) = b.strip_prefix(&a)
+    {
+        let rest = rest.trim_start();
+        if rest.starts_with('-')
+            || rest.starts_with('|')
+            || rest.starts_with('—')
+            || rest.starts_with('·')
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn schedule_stream_settle(wait: Duration) {
+    let r = reg();
+    if r.stream_settle_owner.borrow().is_some() {
+        return;
+    }
+    let rev = r.stream_settle_rev;
+    let (_, owner) = create_root(move || {
+        set_timeout(wait + Duration::from_millis(20), move || {
+            let r = reg();
+            r.stream_settle_owner.borrow_mut().take();
+            if rev.is_alive() {
+                rev.update(|v| *v = v.wrapping_add(1));
+            }
+        });
+    });
+    *r.stream_settle_owner.borrow_mut() = Some(owner);
+}
+
+fn is_self_spectrum_stream(s: &AudioStream) -> bool {
+    s.pid == Some(std::process::id())
+        || s.app_name.eq_ignore_ascii_case("shoji-bar-4")
+        || s.media_name.to_ascii_lowercase().contains("shoji-spectrum")
+}
+
+/// Deduplicates PipeWire playback streams against MPRIS players, retaining each player's previous
+/// stream claim across `1500ms` song-change metadata desyncs and requiring brand-new unmatched
+/// browser streams to persist for `750ms` so song transitions never spawn a ghost second pill.
+fn select_extra_media_streams_with_grace<'a>(
+    players: &[PlayerMatchInfo],
+    streams: &'a [AudioStream],
+    claimed_history: &mut HashMap<String, (u32, Instant)>,
+    first_seen: &mut HashMap<u32, Instant>,
+    now: Instant,
+) -> (Vec<&'a AudioStream>, Option<Duration>) {
+    let playback: Vec<&AudioStream> = streams
+        .iter()
+        .filter(|s| !s.input && s.running && !is_self_spectrum_stream(s))
+        .collect();
+    let live_ids: HashSet<u32> = playback.iter().map(|s| s.id).collect();
+    first_seen.retain(|id, _| live_ids.contains(id));
+    claimed_history.retain(|p_name, (sid, seen_at)| {
+        players.iter().any(|p| p.name == *p_name)
+            && live_ids.contains(sid)
+            && now.saturating_duration_since(*seen_at) <= STREAM_CLAIM_GRACE
+    });
+
+    if playback.is_empty() {
+        return (Vec::new(), None);
+    }
+
+    let mut claimed: HashSet<u32> = HashSet::new();
+
+    for p in players {
+        if p.title.is_empty() {
+            continue;
+        }
+        let matched = playback
+            .iter()
+            .find(|s| {
+                !claimed.contains(&s.id)
+                    && player_matches_stream_app(p, s)
+                    && p.is_called(&s.media_name)
+            })
+            .or_else(|| {
+                playback
+                    .iter()
+                    .find(|s| !claimed.contains(&s.id) && p.is_called(&s.media_name))
+            })
+            .or_else(|| {
+                // Grace hold: if this player recently owned a still-running stream, keep it claimed
+                // during transient MPRIS vs PipeWire track-change title desynchronization.
+                if let Some(&(prev_id, seen_at)) = claimed_history.get(&p.name)
+                    && now.saturating_duration_since(seen_at) <= STREAM_CLAIM_GRACE
+                    && !claimed.contains(&prev_id)
+                {
+                    return playback
+                        .iter()
+                        .find(|s| s.id == prev_id && player_matches_stream_app(p, s));
+                }
+                None
+            })
+            .or_else(|| {
+                let mut same_app = playback.iter().filter(|s| {
+                    !claimed.contains(&s.id)
+                        && player_matches_stream_app(p, s)
+                        && (!is_browser_app(&s.app_name)
+                            || is_generic_stream_name(&s.app_name, &s.media_name)
+                            || p.may_be_unnamed(&s.media_name))
+                });
+                let first = same_app.next()?;
+                if same_app.next().is_none() {
+                    Some(first)
+                } else {
+                    None
+                }
+            });
+
+        if let Some(s) = matched {
+            claimed.insert(s.id);
+            claimed_history.insert(p.name.clone(), (s.id, now));
+        }
+    }
+
+    let mut extra = Vec::new();
+    let mut soonest_wait: Option<Duration> = None;
+    for s in playback {
+        if claimed.contains(&s.id)
+            || is_generic_stream_name(&s.app_name, &s.media_name)
+            || !(is_browser_app(&s.app_name)
+                || players.iter().any(|p| player_matches_stream_app(p, s)))
+        {
+            continue;
+        }
+        let born = *first_seen.entry(s.id).or_insert(now);
+        let age = now.saturating_duration_since(born);
+        if age < STREAM_NEW_DEBOUNCE {
+            let rem = STREAM_NEW_DEBOUNCE - age;
+            soonest_wait = Some(soonest_wait.map_or(rem, |cur| cur.min(rem)));
+            continue;
+        }
+        extra.push(s);
+    }
+    extra.sort_by_key(|s| s.id);
+    (extra, soonest_wait)
+}
+
+/// What stays once everything had its time to settle.
+#[cfg(test)]
+fn select_extra_media_streams<'a>(
+    players: &[PlayerMatchInfo],
+    streams: &'a [AudioStream],
+) -> Vec<&'a AudioStream> {
+    let (t0, mut seen) = (Instant::now(), HashMap::new());
+    let mut at = |t| {
+        select_extra_media_streams_with_grace(players, streams, &mut HashMap::new(), &mut seen, t).0
+    };
+    at(t0);
+    at(t0 + Duration::from_secs(10))
+}
+
+fn sort_activities(items: &mut [ActivitySummary]) {
+    items.sort_by(|a, b| b.priority.cmp(&a.priority).then(a.order.cmp(&b.order)));
+}
+
+fn filter_visible(
+    items: &[ActivitySummary],
+    hidden: &HashSet<(String, String)>,
+) -> Vec<ActivitySummary> {
+    items
+        .iter()
+        .filter(|a| !hidden.contains(&(a.id.clone(), a.session_key.clone())))
+        .cloned()
+        .collect()
+}
+
+/// Determines how many pills sit inline and how many overflow behind `« +N`.
+pub fn partition_for_bar<T>(items: &[T], max_inline: usize) -> (usize, usize) {
+    if items.len() <= max_inline {
+        (items.len(), 0)
+    } else {
+        (max_inline, items.len() - max_inline)
+    }
+}
+
+/// Computes the inline pill cap from the trailing bar space left beside `clock_island` and the
+/// fixed right islands (`tray`, `bell`, `status`), scaling from 0 up to 5 inline pills.
+pub fn max_inline_for_width(available_width: f32) -> usize {
+    if available_width >= 620.0 {
+        5
+    } else if available_width >= 490.0 {
+        4
+    } else if available_width >= 270.0 {
+        3
+    } else if available_width >= 180.0 {
+        2
+    } else if available_width >= 95.0 {
+        1
+    } else {
+        0
+    }
+}
+
+/// Seeds deterministic demo activities for headless `preview --demo-activities`.
+pub(crate) fn install_preview_demo() {
+    let r = reg();
+    r.peek_enabled.set(false);
+    privacy::seed_preview_demo();
+    ai_activities::install_preview_demo();
+    crate::transfers::install_preview_demo();
+    crate::cargo_builds::install_preview_demo();
+    set_ipc(IpcActivity {
+        id: "build".into(),
+        title: "ShojiWM release".into(),
+        trailing: "68%".into(),
+        body: "Compiling shoji-bar-4 (thin LTO)".into(),
+        progress: Some(68),
+        accent: Some(0x38bdf8),
+        icon: Some("build".into()),
+        priority: PRIORITY_IPC_DEFAULT,
+        cmd: None,
+        expires_at: None,
+        revision: 1,
+    });
+    r.demo_gpu.set(true);
+}
+
+/// The top-bar Live Activities cluster (overflow pill + 3–5 inline Deep Obsidian pills).
+pub fn bar_cluster(output: Output, at: BarPlacement, available_width: Memo<f32>) -> Div {
+    let vertical = at.is_vertical();
+    let visible = memo(visible_activities);
+
+    // Prune stale session-hide keys when an activity ends so restarting it later reappears.
+    effect(move || {
+        let all = all_activities();
+        let live: HashSet<(String, String)> =
+            all.into_iter().map(|a| (a.id, a.session_key)).collect();
+        let r = reg();
+        let needs_prune = r
+            .hidden
+            .with_untracked(|set| set.iter().any(|k| !live.contains(k)));
+        if needs_prune {
+            r.hidden.update(|set| set.retain(|k| live.contains(k)));
+        }
+    });
+
+    let max_inline = memo(move || {
+        if vertical {
+            2
+        } else {
+            max_inline_for_width(available_width.get())
+        }
+    });
+
+    let inline_cap = memo(move || {
+        let len = visible.with(|v| v.len());
+        partition_for_bar(&vec![(); len], max_inline.get()).0
+    });
+
+    let overflow_count = memo(move || {
+        let len = visible.with(|v| v.len());
+        partition_for_bar(&vec![(); len], max_inline.get()).1
+    });
+
+    let inline_ids = memo(move || {
+        let max = max_inline.get();
+        visible.with(|v| {
+            let (take, _) = partition_for_bar(v, max);
+            v.iter()
+                .take(take)
+                .map(|a| a.id.clone())
+                .collect::<Vec<_>>()
+        })
+    });
+
+    let peek_max_w = memo(move || {
+        let vis_len = visible.with(|v| v.len());
+        let (inline_n, overflow_n) = partition_for_bar(&vec![(); vis_len], max_inline.get());
+        let overflow_reserve = if overflow_n > 0 { 54.0 } else { 0.0 };
+        let pills_reserve = inline_n as f32 * 76.0;
+        (available_width.get() - pills_reserve - overflow_reserve).clamp(72.0, PEEK_MAX_WIDTH)
+    });
+
+    // All the room there is, with the pills at its end. A box around only them would itself move
+    // when one goes, and their moves, which are measured in it, would start at the wrong place.
+    let mut cluster = div()
+        .flex()
+        .items_center()
+        .justify_end()
+        .gap(6.0_f32)
+        .flex_1();
+    cluster = if vertical {
+        cluster.flex_col().min_h(0.0)
+    } else {
+        cluster.flex_row().min_w(0.0)
+    };
+
+    // Less the one that is an island now: the others take its place, and make room for it again.
+    let name = output.name.clone();
+    let pills = memo(move || {
+        let more = (overflow_count.get() > 0).then(|| OVERFLOW.to_owned());
+        more.into_iter()
+            .chain(inline_ids.get())
+            .filter(|id| !liquid::is_away(&name, id))
+            .collect::<Vec<_>>()
+    });
+    cluster.child(
+        for_each(
+            move || pills.get(),
+            |id| id.clone(),
+            move |id| {
+                if id == OVERFLOW {
+                    overflow_pill(output.clone(), at, overflow_count, inline_cap)
+                } else {
+                    activity_pill(output.clone(), at, id, visible, peek_max_w)
+                }
+            },
+        )
+        .enter(|s| s.opacity(0.0_f32).scale(0.65_f32))
+        .exit(|s| s.opacity(0.0_f32).scale(0.65_f32))
+        // Short, as the others only move up once it is gone.
+        .transition(apple_fluid(130))
+        .moves(apple_fluid(290)),
+    )
+}
+
+/// How all pills look. One whose drop is still on its way back has its place but doesn't show.
+fn pill_look(output: &Output, at: BarPlacement, id: &str, here: NodeRef, pill: Div) -> Div {
+    liquid::register_pill(output, at, id, here);
+    let (name, id) = (output.name.clone(), id.to_owned());
+    let landing = memo({
+        let (name, id) = (name.clone(), id.clone());
+        move || liquid::is_landing(&name, &id)
+    });
+    let away = memo(move || liquid::is_away(&name, &id));
+    let gone = memo(move || away.get() || landing.get());
+    let pill = pill.node_ref(here).dyn_style(|s| {
+        s.bg(live_pill_bg())
+            .shadows(live_pill_shadows())
+            .text_color(live_fg())
+    });
+    div()
+        .flex_none()
+        // Hidden in here and not on the outer box: how the list fades its rows out goes over what
+        // the outer one says, and a pill on its way out would show, sliding away.
+        .child(
+            div()
+                .child(pressable(pill, |_| live_fg()))
+                .dyn_style(move |s| if gone.get() { s.opacity(0.0_f32) } else { s }),
+        )
+        .dyn_style(move |s| {
+            // On its way out of the list, but its drop has taken its place already.
+            if away.get() { s.absolute() } else { s }
+        })
+}
+
+/// What a pill shows, for the drop that comes from it or goes back to it.
+pub fn face(id: &str, vertical: bool) -> Div {
+    if id == OVERFLOW {
+        return div();
+    }
+    let id = id.to_owned();
+    let of = id.clone();
+    let summary = memo(move || visible_activities().into_iter().find(|a| a.id == of));
+    compact_body(id, vertical, summary)
+}
+
+fn overflow_pill(
+    output: Output,
+    at: BarPlacement,
+    count: Memo<usize>,
+    inline_cap: Memo<usize>,
+) -> Div {
+    let here = node_ref();
+    let clicked = output.clone();
+    let pill = div()
+        .flex()
+        .items_center()
+        .justify_center()
+        .flex_none()
+        .cursor(CursorIcon::Pointer)
+        .on_click(move |e| {
+            e.stop_propagation();
+            open_from(
+                &clicked,
+                LiveTarget::Overflow(untrack(|| inline_cap.get())),
+                here,
+            );
+        });
+    let pill = if at.is_vertical() {
+        pill.w(VERTICAL_PILL)
+            .py(7.0_f32)
+            .rounded(VERTICAL_PILL / 2.0)
+    } else {
+        pill.h(PILL_HEIGHT).px(10.0_f32).rounded(PILL_HEIGHT / 2.0)
+    };
+    let pill = pill.child(txt(BAR_TEXT, move || format!("+{}", count.get())));
+    pill_look(&output, at, OVERFLOW, here, pill)
+}
+
+/// Opens an island, or closes it, from the pill `here`.
+fn open_from(output: &Output, target: LiveTarget, here: NodeRef) {
+    if let Some(r) = here.logical_rect() {
+        toggle_live_activity(
+            output,
+            target,
+            AnchorPoint {
+                x: r.x + r.width / 2.0,
+                y: r.y + r.height / 2.0,
+            },
+        );
+    }
+}
+
+/// Opens the island of what plays now, or closes it (`msg toggle media`).
+pub fn toggle_player(output: &str) -> Result<(), String> {
+    let playing = all_activities()
+        .into_iter()
+        .find(|a| parse_media_mpris_id(&a.id).is_some())
+        .ok_or("nothing is playing")?;
+    let target = LiveTarget::Activity(playing.id);
+    if crate::panels::is_live_target_open(output, &target) {
+        crate::panels::close();
+    } else {
+        crate::panels::open_live_activity(output, target, None);
+    }
+    Ok(())
+}
+
+fn sized_icon_tinted(
+    symbol: &'static Symbol,
+    size: f32,
+    color: impl Fn() -> Color + Copy + 'static,
+) -> Div {
+    anti_webui_md3e::components::sized_icon(symbol, size).dyn_style(move |s| s.text_color(color()))
+}
+
+fn activity_pill(
+    output: Output,
+    at: BarPlacement,
+    id: String,
+    visible: Memo<Vec<ActivitySummary>>,
+    peek_max_w: Memo<f32>,
+) -> Div {
+    let vertical = at.is_vertical();
+    let id_memo = id.clone();
+    let summary = memo(move || visible.with(|list| list.iter().find(|a| a.id == id_memo).cloned()));
+    let menu_open = signal(false);
+    let here = node_ref();
+
+    // Smooth event-driven peek state (horizontal bar only; hovering does NOT expand pills).
+    let peek_w = animated(0.0f32);
+    let peek_target_w = signal(0.0f32);
+    let peeking = signal(false);
+    let pending_measure = Rc::new(Cell::new(false));
+    let peek_label = signal(
+        untrack(|| summary.with(|s| s.as_ref().and_then(|s| s.peek_text.clone())))
+            .unwrap_or_default(),
+    );
+    let last_token: RefCell<Option<String>> = RefCell::new(None);
+    let peek_owner: Rc<Cell<Option<Owner>>> = Rc::new(Cell::new(None));
+    {
+        let peek_owner = peek_owner.clone();
+        on_cleanup(move || {
+            if let Some(o) = peek_owner.take() {
+                o.dispose();
+            }
+        });
+    }
+
+    let show_peek_text = {
+        let pending_measure = pending_measure.clone();
+        move |label: String| {
+            let changed = untrack(|| peek_label.get()) != label;
+            peek_label.set(label);
+            peeking.set(true);
+            if changed {
+                // Wait for `on_resized` to measure the new label width before springing so song
+                // switches smoothly morph between widths without blinking at the old width.
+                // Also schedule a `request_frame` fallback in case the new text has the exact same
+                // clamped width and `on_resized` does not fire.
+                pending_measure.set(true);
+                let pm = pending_measure.clone();
+                request_frame(move |_| {
+                    if pm.replace(false) && peeking.is_alive() && untrack(|| peeking.get()) {
+                        let w = untrack(|| peek_target_w.get());
+                        let max_w = untrack(|| peek_max_w.get());
+                        if w > 1.0 {
+                            peek_w.spring_to(w.min(max_w), peek_open_spring());
+                        }
+                    }
+                });
+            } else {
+                let w = untrack(|| peek_target_w.get());
+                let max_w = untrack(|| peek_max_w.get());
+                if w > 1.0 {
+                    peek_w.spring_to(w.min(max_w), peek_open_spring());
+                }
+            }
+        }
+    };
+
+    let arm_peek = {
+        let peek_owner = peek_owner.clone();
+        let show_peek_text = show_peek_text.clone();
+        move |label: String, hold: Duration| {
+            show_peek_text(label);
+            if let Some(o) = peek_owner.take() {
+                o.dispose();
+            }
+            let (_, owner) = create_root(move || {
+                set_timeout(hold, move || {
+                    if peeking.is_alive() {
+                        peeking.set(false);
+                        peek_w.spring_to(0.0, peek_close_spring());
+                    }
+                });
+            });
+            peek_owner.set(Some(owner));
+        }
+    };
+
+    if !vertical {
+        let (name_peek, id_peek) = (output.name.clone(), id.clone());
+        effect(move || {
+            let Some(s) = summary.get() else {
+                return;
+            };
+            let prev = last_token.replace(Some(s.peek_token.clone()));
+            let can_peek = reg().peek_enabled.get();
+            // Back from being an island: it is not new.
+            let back = prev.is_none() && untrack(|| liquid::is_landing(&name_peek, &id_peek));
+            if !can_peek || back {
+                return;
+            }
+            let is_new_after_boot = prev.is_none() && reg().boot_at.elapsed() >= STARTUP_PEEK_GRACE;
+            let token_changed = prev.as_deref().is_some_and(|p| p != s.peek_token);
+            if (is_new_after_boot || token_changed)
+                && let Some(label) = s.peek_text.filter(|t| !t.trim().is_empty())
+            {
+                arm_peek(label, PEEK_DURATION);
+            }
+        });
+    }
+
+    let id_click = id.clone();
+    let output_click = output.clone();
+    let id_aux = id.clone();
+    let summary_menu = summary;
+    let output_menu = output.clone();
+
+    let ctx_menu = crystal_menu_fn(
+        move || menu_open.get(),
+        move || menu_open.set(false),
+        move || {
+            let Some(s) = untrack(|| summary_menu.get()) else {
+                return Vec::new();
+            };
+            let mut primary_group = Vec::new();
+            let hide_id = s.id.clone();
+            let hide_key = s.session_key.clone();
+            primary_group.push(
+                crystal_item("Hide")
+                    .icon(icons::VISIBILITY_OFF)
+                    .on_click(move || hide(hide_id.clone(), hide_key.clone())),
+            );
+            match s.kind {
+                ActivityKind::Media => {
+                    if let Some(player_name) = parse_media_mpris_id(&s.id) {
+                        let jump_name = player_name.to_owned();
+                        primary_group.push(
+                            crystal_item("Jump to tab")
+                                .icon(icons::ARROW_FORWARD)
+                                .on_click(move || {
+                                    if let Some(p) = now_playing::player(&jump_name) {
+                                        crate::browser_bridge::focus_media_player(&p);
+                                    }
+                                }),
+                        );
+                        let player_name = player_name.to_owned();
+                        primary_group.push(
+                            crystal_item("Play / Pause")
+                                .icon(icons::PLAY_ARROW)
+                                .on_click(move || {
+                                    if let Some(p) = now_playing::player(&player_name) {
+                                        drop(p.play_pause());
+                                    }
+                                }),
+                        );
+                    } else if let Some(stream_id) = parse_media_stream_id(&s.id) {
+                        primary_group.push(
+                            crystal_item("Jump to tab")
+                                .icon(icons::ARROW_FORWARD)
+                                .on_click(move || {
+                                    if let Some(st) =
+                                        audio().streams().into_iter().find(|st| st.id == stream_id)
+                                    {
+                                        crate::browser_bridge::focus_media_stream(&st);
+                                    }
+                                }),
+                        );
+                        let muted = audio()
+                            .streams()
+                            .into_iter()
+                            .find(|st| st.id == stream_id)
+                            .is_some_and(|st| st.muted);
+                        primary_group.push(
+                            crystal_item(if muted { "Unmute tab" } else { "Mute tab" })
+                                .icon(if muted {
+                                    icons::VOLUME_UP
+                                } else {
+                                    icons::VOLUME_OFF
+                                })
+                                .on_click(move || {
+                                    if let Some(st) =
+                                        audio().streams().into_iter().find(|st| st.id == stream_id)
+                                    {
+                                        drop(st.set_muted(!st.muted));
+                                    }
+                                }),
+                        );
+                    }
+                }
+                ActivityKind::Ai => {
+                    if let Some(slug) = s.id.strip_prefix("ai:") {
+                        let slug_jump = slug.to_owned();
+                        primary_group.push(
+                            crystal_item("Jump to window")
+                                .icon(icons::OPEN_IN_NEW)
+                                .on_click(move || {
+                                    ai_activities::focus_provider(&slug_jump);
+                                }),
+                        );
+                        let slug_rm = slug.to_owned();
+                        primary_group.push(crystal_item("Dismiss").icon(icons::CLOSE).on_click(
+                            move || {
+                                ai_activities::remove_provider(&slug_rm);
+                            },
+                        ));
+                    }
+                }
+                ActivityKind::Privacy => {
+                    if audio().default_source().is_some() {
+                        primary_group.push(
+                            crystal_item("Toggle mic mute")
+                                .icon(icons::MIC_OFF)
+                                .on_click(|| {
+                                    if let Some(src) = audio().default_source() {
+                                        drop(src.set_muted(!src.muted));
+                                    }
+                                }),
+                        );
+                    }
+                }
+                ActivityKind::Transfers => {
+                    if let Some(ts) = crate::transfers::pill_summary() {
+                        if ts.has_pausable {
+                            let all_paused = ts.has_paused && ts.active_count > 0;
+                            if all_paused {
+                                primary_group.push(
+                                    crystal_item("Resume all")
+                                        .icon(icons::PLAY_ARROW)
+                                        .on_click(crate::transfers::resume_all),
+                                );
+                            } else {
+                                primary_group.push(
+                                    crystal_item("Pause all")
+                                        .icon(icons::PAUSE)
+                                        .on_click(crate::transfers::pause_all),
+                                );
+                            }
+                        }
+                        if ts.has_completed {
+                            primary_group.push(
+                                crystal_item("Clear finished")
+                                    .icon(icons::CLEAR_ALL)
+                                    .on_click(crate::transfers::clear_finished),
+                            );
+                        }
+                    }
+                }
+                ActivityKind::Ipc => {
+                    if let Some(ipc_id) = s.id.strip_prefix("ipc:") {
+                        let ipc_id = ipc_id.to_owned();
+                        primary_group.push(crystal_item("Dismiss").icon(icons::CLOSE).on_click(
+                            move || {
+                                remove_ipc(&ipc_id);
+                            },
+                        ));
+                    }
+                }
+                ActivityKind::Gpu | ActivityKind::Cargo => {}
+            }
+
+            let mut meta_group = Vec::new();
+            let hidden = hidden_count();
+            if hidden > 0 {
+                let label = if hidden == 1 {
+                    "Show 1 hidden".to_owned()
+                } else {
+                    format!("Show {hidden} hidden")
+                };
+                meta_group.push(
+                    crystal_item(label)
+                        .icon(icons::VISIBILITY)
+                        .on_click(unhide_all),
+                );
+            }
+            let out_name = output_menu.name.clone();
+            meta_group.push(
+                crystal_item("Live Activities settings…")
+                    .icon(icons::SETTINGS)
+                    .on_click(move || {
+                        crate::control_center::open_at_output(&out_name, Page::Settings);
+                    }),
+            );
+            vec![primary_group, meta_group]
+        },
+        CrystalMenuStyle::new().placement(match at.side() {
+            PanelSide::Below => Placement::BelowCenter,
+            PanelSide::Left => Placement::RightStart,
+            PanelSide::Right => Placement::LeftStart,
+        }),
+    );
+
+    let vol_number = signal(0_i32);
+    let vol_shown = signal(false);
+    let vol_fade = animated(0.0_f32);
+    let vol_target: Rc<Cell<Option<(f64, Instant)>>> = Rc::new(Cell::new(None));
+    let scroll_acc = Rc::new(Cell::new(0.0_f32));
+    let vol_owner: Rc<Cell<Option<Owner>>> = Rc::new(Cell::new(None));
+    {
+        let vol_owner = vol_owner.clone();
+        on_cleanup(move || {
+            if let Some(o) = vol_owner.take() {
+                o.dispose();
+            }
+        });
+    }
+    let show_volume = {
+        let vol_owner = vol_owner.clone();
+        move |pct: i32| {
+            vol_number.set(pct.clamp(0, 100));
+            vol_shown.set(true);
+            vol_fade.spring_to(1.0, peek_open_spring());
+            if let Some(o) = vol_owner.take() {
+                o.dispose();
+            }
+            let (_, owner) = create_root(move || {
+                set_timeout(Duration::from_millis(1100), move || {
+                    if vol_shown.is_alive() {
+                        vol_shown.set(false);
+                        vol_fade.spring_to(0.0, peek_close_spring());
+                    }
+                });
+            });
+            vol_owner.set(Some(owner));
+        }
+    };
+
+    let body = div()
+        .relative()
+        .flex_none()
+        .child(
+            div()
+                .flex_none()
+                .child(compact_body(id.clone(), vertical, summary))
+                .dyn_style(move |s| s.opacity(1.0 - vol_fade.get().clamp(0.0, 1.0))),
+        )
+        .child(
+            div()
+                .absolute()
+                .inset(0.0)
+                .flex()
+                .items_center()
+                .justify_center()
+                .pointer_events_none()
+                .dyn_style(move |s| s.opacity(vol_fade.get().clamp(0.0, 1.0)))
+                .child(
+                    txt(BAR_TEXT, move || vol_number.get().to_string())
+                        .dyn_style(|s| s.text_color(live_fg())),
+                ),
+        );
+
+    let peek_slot = if vertical {
+        div()
+    } else {
+        // Measure the label inside an unconstrained `.absolute().left(0)` box so Taffy reports its
+        // true intrinsic text width even while the outer `peek_slot` is collapsed at `w = 0.0`.
+        div()
+            .relative()
+            .h(PILL_HEIGHT)
+            .overflow_hidden()
+            .flex_none()
+            .dyn_style(move |s| {
+                let w = peek_w.get().max(0.0);
+                s.w(w).opacity((w / 24.0).clamp(0.0, 1.0))
+            })
+            .child(
+                div()
+                    .absolute()
+                    .top(0.0)
+                    .bottom(0.0)
+                    .left(0.0)
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .pl(6.0_f32)
+                    .pr(2.0_f32)
+                    .dyn_style(move |s| s.max_w(peek_max_w.get()))
+                    .overflow_hidden()
+                    .child(
+                        txt(BAR_TEXT, move || peek_label.get())
+                            .overflow_hidden()
+                            .dyn_style(|s| s.text_color(live_fg())),
+                    )
+                    .on_resized(move |w, _| {
+                        let clamped = w.min(untrack(|| peek_max_w.get()));
+                        peek_target_w.set(clamped);
+                        pending_measure.set(false);
+                        if untrack(|| peeking.get()) && clamped > 1.0 {
+                            peek_w.spring_to(clamped, peek_open_spring());
+                        }
+                    }),
+            )
+    };
+
+    let id_scroll = id.clone();
+    let scale = output.scale.max(1.0);
+    let vol_target_scroll = vol_target.clone();
+    let scroll_acc_scroll = scroll_acc.clone();
+    let pill = div()
+        .flex()
+        .items_center()
+        .justify_center()
+        .flex_none()
+        .cursor(CursorIcon::Pointer)
+        .on_scroll(move |e| {
+            let unit = if matches!(e.source, ScrollSource::Wheel) {
+                48.0 * scale
+            } else {
+                20.0 * scale
+            };
+            if e.delta_y == 0.0 {
+                return;
+            }
+            let mut acc = scroll_acc_scroll.get();
+            if acc != 0.0 && acc.signum() != e.delta_y.signum() {
+                acc = 0.0;
+            }
+            acc += e.delta_y / unit;
+            let n = acc.trunc();
+            acc -= n;
+            scroll_acc_scroll.set(acc);
+            if n == 0.0 {
+                return;
+            }
+            let steps = -(n as i32);
+            let now = Instant::now();
+            if let Some(player_name) = parse_media_mpris_id(&id_scroll) {
+                if let Some(p) = now_playing::player(player_name) {
+                    let info =
+                        PlayerMatchInfo::of(&p, crate::media_panel::clean_media_title(&p.title));
+                    let matching_streams: Vec<AudioStream> = audio()
+                        .streams()
+                        .into_iter()
+                        .filter(|s| {
+                            !s.input
+                                && !is_self_spectrum_stream(s)
+                                && player_matches_stream_app(&info, s)
+                        })
+                        .collect();
+                    let title_matched: Vec<&AudioStream> = matching_streams
+                        .iter()
+                        .filter(|s| info.is_called(&s.media_name))
+                        .collect();
+                    let chosen: Vec<&AudioStream> = if !title_matched.is_empty() {
+                        title_matched
+                    } else {
+                        matching_streams.iter().filter(|s| s.running).collect()
+                    };
+                    let next = if let Some(first) = chosen.first() {
+                        let base = volume_base(vol_target_scroll.get(), first.volume.min(1.0), now);
+                        let next = stepped_volume(base, steps);
+                        for s in chosen {
+                            drop(s.set_volume(next));
+                        }
+                        next
+                    } else if let Some(v) = p.volume {
+                        let base = volume_base(vol_target_scroll.get(), v, now);
+                        let next = stepped_volume(base, steps);
+                        drop(p.set_volume(next));
+                        next
+                    } else {
+                        return;
+                    };
+                    vol_target_scroll.set(Some((next, now)));
+                    show_volume((next * 100.0).round() as i32);
+                }
+            } else if let Some(stream_id) = parse_media_stream_id(&id_scroll)
+                && let Some(st) = audio().streams().into_iter().find(|st| st.id == stream_id)
+            {
+                let base = volume_base(vol_target_scroll.get(), st.volume.min(1.0), now);
+                let next = stepped_volume(base, steps);
+                drop(st.set_volume(next));
+                vol_target_scroll.set(Some((next, now)));
+                show_volume((next * 100.0).round() as i32);
+            }
+        })
+        .on_click(move |e| {
+            e.stop_propagation();
+            open_from(&output_click, LiveTarget::Activity(id_click.clone()), here);
+        })
+        .on_aux_click(move |e| {
+            if e.button != Some(PointerButton::Middle) {
+                return;
+            }
+            if let Some(player_name) = parse_media_mpris_id(&id_aux) {
+                if let Some(p) = now_playing::player(player_name) {
+                    drop(p.play_pause());
+                }
+            } else if let Some(stream_id) = parse_media_stream_id(&id_aux) {
+                if let Some(st) = audio().streams().into_iter().find(|st| st.id == stream_id) {
+                    drop(st.set_muted(!st.muted));
+                }
+            } else if let Some(slug) = id_aux.strip_prefix("ai:") {
+                ai_activities::focus_provider(slug);
+            } else if id_aux == "privacy"
+                && let Some(src) = audio().default_source()
+            {
+                drop(src.set_muted(!src.muted));
+            }
+        })
+        .on_pointer_down(move |e| {
+            if e.button == Some(PointerButton::Secondary) {
+                menu_open.set(true);
+            }
+        });
+
+    let pill = if vertical {
+        pill.flex_col()
+            .w(VERTICAL_PILL)
+            .h(Length::Auto)
+            .py(7.0_f32)
+            .gap(4.0_f32)
+            .rounded(VERTICAL_PILL / 2.0)
+            .child(body)
+            .child(ctx_menu)
+    } else {
+        pill.flex_row()
+            .h(PILL_HEIGHT)
+            .px(9.0_f32)
+            .rounded(PILL_HEIGHT / 2.0)
+            .child(body)
+            .child(peek_slot)
+            .child(ctx_menu)
+    };
+
+    pill_look(&output, at, &id, here, pill)
+}
+
+/// `node` comes and goes softly while it `asks` for an answer.
+pub(crate) fn breathing(node: Div, asks: impl Fn() -> bool + Copy + 'static) -> Div {
+    let time = clock_at(24, asks);
+    div().flex_none().child(node).dyn_style(move |s| {
+        if asks() {
+            s.opacity(0.74 + 0.26 * (time.get() * 3.4).cos())
+        } else {
+            s
+        }
+    })
+}
+
+/// A glyph of a pill, in a color.
+fn mark(glyph: Glyph, size: f32, color: impl Fn() -> Color + 'static) -> Div {
+    glyph.view(size).dyn_style(move |s| s.text_color(color()))
+}
+
+fn compact_body(id: String, vertical: bool, summary: Memo<Option<ActivitySummary>>) -> Div {
+    let mut row = div().flex().items_center().justify_center().flex_none();
+    row = if vertical {
+        row.flex_col().gap(3.0_f32)
+    } else {
+        row.flex_row().gap(6.0_f32)
+    };
+    let style = if vertical {
+        TextStyle::LABEL_SMALL
+    } else {
+        BAR_TEXT
+    };
+    let accent = move || {
+        summary
+            .with(|s| s.as_ref().map(|a| a.accent))
+            .unwrap_or(rgb(LIVE_BLUE))
+    };
+
+    if let Some(player_name) = parse_media_mpris_id(&id) {
+        let player_name = player_name.to_owned();
+        let current = memo(move || now_playing::player(&player_name));
+        let playing = memo(move || {
+            current.with(|p| {
+                p.as_ref()
+                    .is_some_and(|p| p.status == PlaybackStatus::Playing)
+            })
+        });
+        let art = crate::media_panel::artwork_for(memo(move || {
+            current.with(|p| p.as_ref().and_then(crate::media_panel::art_query_for))
+        }));
+        let colors = crate::aura::cover_colors(art, accent);
+        return row
+            .child(crate::media_panel::cover(art, 20.0, 10.0))
+            .child(equalizer(playing, move || colors.with(|c| c.accent)));
+    }
+
+    if let Some(stream_id) = parse_media_stream_id(&id) {
+        let a = audio();
+        let stream = memo(move || a.streams().into_iter().find(|s| s.id == stream_id));
+        let playing =
+            memo(move || stream.with(|s| s.as_ref().is_some_and(|s| s.running && !s.muted)));
+        let muted = memo(move || stream.with(|s| s.as_ref().is_some_and(|s| s.muted)));
+        let art = crate::media_panel::artwork_for(memo(move || {
+            stream.with(|s| {
+                s.as_ref()
+                    .and_then(|s| crate::media_panel::art_query_for_title(&s.media_name))
+            })
+        }));
+        let colors = crate::aura::cover_colors(art, accent);
+        return row
+            .child(crate::media_panel::cover(art, 20.0, 10.0))
+            .child(equalizer(playing, move || {
+                if muted.get() {
+                    rgb(LIVE_FAIL)
+                } else {
+                    colors.with(|c| c.accent)
+                }
+            }));
+    }
+
+    if let Some(slug) = id.strip_prefix("ai:") {
+        let slug = slug.to_owned();
+        let glyph = ai_activities::AiProvider::from_slug(&slug).glyph();
+        let info = memo(move || {
+            ai_activities::provider_pills()
+                .into_iter()
+                .find(|p| p.slug == slug)
+        });
+        let asks = memo(move || info.with(|p| p.as_ref().is_some_and(|p| p.needs_input)));
+        let done = memo(move || info.with(|p| p.as_ref().is_some_and(|p| p.all_done)));
+        let says = memo(move || {
+            info.with(|p| {
+                p.as_ref()
+                    .filter(|p| !p.all_done)
+                    .map(|p| p.compact_text.clone())
+                    .unwrap_or_default()
+            })
+        });
+        return row
+            .child(breathing(mark(glyph, 16.0, accent), move || asks.get()))
+            .child(show(
+                move || says.with(|s| !s.is_empty()),
+                move || txt(style, move || says.get()).dyn_style(move |s| s.text_color(accent())),
+            ))
+            .child(show(
+                move || done.get(),
+                move || mark(brand_icons::CHECK, 13.0, accent),
+            ));
+    }
+
+    if id == crate::cargo_builds::ID {
+        return crate::cargo_builds::compact(style, row);
+    }
+
+    if id == "privacy" {
+        let state = privacy::state();
+        let kinds = memo(move || state.with(|s| privacy::active_kind_states(&s.entries)));
+        return row.child(dyn_view(move || {
+            let icons_row = div().flex().items_center().flex_none().gap(6.0_f32);
+            let mut icons_row = if vertical {
+                icons_row.flex_col()
+            } else {
+                icons_row.flex_row()
+            };
+            for (kind, muted) in kinds.get() {
+                let glyph = crate::live_activity_panel::capture_glyph(kind);
+                icons_row = icons_row.child(mark(glyph, 15.0, move || {
+                    if muted {
+                        privacy::muted_color()
+                    } else {
+                        privacy::accent_for(kind)
+                    }
+                }));
+            }
+            icons_row
+        }));
+    }
+
+    if id == "transfers" {
+        let ts = memo(crate::transfers::pill_summary);
+        let eats = memo(move || ts.with(|t| t.as_ref().is_some_and(|t| t.pacman.is_some())));
+        let glyph = memo(move || {
+            ts.with(|t| t.as_ref().map(|t| t.glyph))
+                .unwrap_or(brand_icons::ARROW_DOWN)
+        });
+        return row
+            .child(dyn_view(move || {
+                if eats.get() {
+                    crate::live_graphs::pacman(true, move || {
+                        ts.with(|t| t.as_ref().and_then(|t| t.pacman))
+                    })
+                } else {
+                    mark(glyph.get(), 14.0, move || {
+                        ts.with(|t| t.as_ref().map(|t| t.accent))
+                            .unwrap_or(rgb(LIVE_BLUE))
+                    })
+                }
+            }))
+            .child(txt(style, move || {
+                ts.with(|t| t.as_ref().map(|t| t.compact_text.clone()))
+                    .unwrap_or_default()
+            }));
+    }
+
+    if let Some(ipc_id) = id.strip_prefix("ipc:") {
+        let ipc_id = ipc_id.to_owned();
+        let activity = memo(move || {
+            reg()
+                .ipc
+                .with(|l| l.iter().find(|a| a.id == ipc_id).cloned())
+        });
+        let icon = memo(move || activity.with(|a| a.as_ref().and_then(|a| a.icon.clone())));
+        return row
+            .child(dyn_view(move || {
+                sized_icon_tinted(resolve_icon(icon.get().as_deref()), 14.0, accent)
+            }))
+            .child(txt(style, move || {
+                activity.with(|a| {
+                    let Some(a) = a else {
+                        return String::new();
+                    };
+                    if !a.trailing.is_empty() {
+                        a.trailing.chars().take(10).collect()
+                    } else if let Some(p) = a.progress {
+                        format!("{p}%")
+                    } else {
+                        a.title.chars().take(8).collect()
+                    }
+                })
+            }));
+    }
+
+    row.child(mark(brand_icons::CHIP, 15.0, || rgb(0x8fd63f)))
+        .child(static_txt(style, "RTX"))
+}
+
+/// Four bars that follow the music that really plays.
+fn equalizer(playing: Memo<bool>, accent: impl Fn() -> Color + Copy + 'static) -> Div {
+    let live_bands = crate::spectrum::bands();
+    let mut row = div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(2.0_f32)
+        .h(13.0)
+        .flex_none();
+    for i in 0..4 {
+        let bar_h = follow(
+            move || {
+                if playing.get() {
+                    let b = live_bands.get()[i].clamp(0.0, 1.0);
+                    2.5 + 10.5 * b
+                } else {
+                    2.5
+                }
+            },
+            Spring::from_ratio(380.0, 0.78),
+        );
+        row = row.child(
+            div()
+                .w(2.5)
+                .rounded(1.25_f32)
+                .dyn_style(move |s| s.h(bar_h.get().clamp(2.5, 13.0)).bg(accent())),
+        );
+    }
+    row
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn dummy(id: &str, priority: u8, order: usize, session_key: &str) -> ActivitySummary {
+        ActivitySummary {
+            id: id.into(),
+            kind: ActivityKind::Ipc,
+            priority,
+            order,
+            accent: rgb(0xffffff),
+            label: id.into(),
+            session_key: session_key.into(),
+            peek_token: id.into(),
+            peek_text: None,
+        }
+    }
+
+    #[test]
+    fn sorts_by_priority_then_insertion_order() {
+        let mut items = vec![
+            dummy("ipc:1", PRIORITY_IPC_DEFAULT, 0, "i1"),
+            dummy("transfers", PRIORITY_PROGRESS, 1, "tr1"),
+            dummy("media", PRIORITY_MEDIA, 2, "m"),
+            dummy("ai:claude-code", PRIORITY_AI, 3, "a1"),
+            dummy("privacy", PRIORITY_PRIVACY, 4, "p"),
+            dummy("ai:antigravity", PRIORITY_AI_URGENT, 5, "a2"),
+            dummy("gpu", PRIORITY_GPU, 6, "g"),
+        ];
+        sort_activities(&mut items);
+        let ids: Vec<&str> = items.iter().map(|i| i.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            [
+                "gpu",
+                "ai:antigravity",
+                "privacy",
+                "ai:claude-code",
+                "media",
+                "transfers",
+                "ipc:1"
+            ]
+        );
+    }
+
+    #[test]
+    fn partitions_and_scales_inline_cap_with_width() {
+        assert_eq!(partition_for_bar(&[1, 2], 3), (2, 0));
+        assert_eq!(partition_for_bar(&[1, 2, 3], 3), (3, 0));
+        assert_eq!(partition_for_bar(&[1, 2, 3, 4], 3), (3, 1));
+        assert_eq!(partition_for_bar(&[1, 2, 3, 4, 5], 3), (3, 2));
+        assert_eq!(max_inline_for_width(1050.0), 5);
+        assert_eq!(max_inline_for_width(620.0), 5);
+        assert_eq!(max_inline_for_width(520.0), 4);
+        assert_eq!(max_inline_for_width(380.0), 3);
+        assert_eq!(max_inline_for_width(270.0), 3);
+        assert_eq!(max_inline_for_width(220.0), 2);
+        assert_eq!(max_inline_for_width(120.0), 1);
+        assert_eq!(max_inline_for_width(60.0), 0);
+    }
+
+    #[test]
+    fn session_hide_only_hides_matching_session_key() {
+        let items = vec![
+            dummy("media", PRIORITY_MEDIA, 0, "song-1"),
+            dummy("ai:codex", PRIORITY_AI, 1, "c1"),
+        ];
+        let mut hidden = HashSet::new();
+        hidden.insert(("media".into(), "song-1".into()));
+        let visible = filter_visible(&items, &hidden);
+        assert_eq!(visible.len(), 1);
+        assert_eq!(visible[0].id, "ai:codex");
+
+        // Next song has a new session key and reappears automatically.
+        let next = vec![dummy("media", PRIORITY_MEDIA, 0, "song-2")];
+        assert_eq!(filter_visible(&next, &hidden).len(), 1);
+    }
+
+    #[test]
+    fn song_change_title_desync_does_not_spawn_ghost_second_pill() {
+        let t0 = Instant::now();
+        let mut claimed = HashMap::new();
+        let mut first_seen = HashMap::new();
+        let players_old = vec![PlayerMatchInfo {
+            name: "org.mpris.MediaPlayer2.firefox.instance_1_1".into(),
+            identity: "Mozilla zen".into(),
+            title: "Song A | YouTube Music".into(),
+            page: "Song A | YouTube Music".into(),
+            pid: Some(42),
+        }];
+        let streams_old = vec![make_stream(
+            99,
+            "Zen",
+            "Song A | YouTube Music",
+            Some(42),
+            true,
+            false,
+            false,
+        )];
+        let (extra0, wait0) = select_extra_media_streams_with_grace(
+            &players_old,
+            &streams_old,
+            &mut claimed,
+            &mut first_seen,
+            t0,
+        );
+        assert!(extra0.is_empty());
+        assert!(wait0.is_none());
+
+        // 300ms later PipeWire updated to Song B while MPRIS still says Song A -> stays claimed.
+        let streams_desync = vec![make_stream(
+            99,
+            "Zen",
+            "Song B | YouTube Music",
+            Some(42),
+            true,
+            false,
+            false,
+        )];
+        let (extra1, wait1) = select_extra_media_streams_with_grace(
+            &players_old,
+            &streams_desync,
+            &mut claimed,
+            &mut first_seen,
+            t0 + Duration::from_millis(300),
+        );
+        assert!(extra1.is_empty());
+        assert!(wait1.is_none());
+
+        // Even a brand-new unmatched stream is suppressed until 750ms persistence.
+        let streams_new = vec![
+            make_stream(
+                99,
+                "Zen",
+                "Song A | YouTube Music",
+                Some(42),
+                true,
+                false,
+                false,
+            ),
+            make_stream(
+                100,
+                "Zen",
+                "Second Video - YouTube",
+                Some(42),
+                true,
+                false,
+                false,
+            ),
+        ];
+        let (extra2, wait2) = select_extra_media_streams_with_grace(
+            &players_old,
+            &streams_new,
+            &mut claimed,
+            &mut first_seen,
+            t0 + Duration::from_millis(400),
+        );
+        assert!(extra2.is_empty());
+        assert!(wait2.is_some());
+
+        let (extra3, wait3) = select_extra_media_streams_with_grace(
+            &players_old,
+            &streams_new,
+            &mut claimed,
+            &mut first_seen,
+            t0 + Duration::from_millis(1200),
+        );
+        assert_eq!(extra3.len(), 1);
+        assert_eq!(extra3[0].id, 100);
+        assert!(wait3.is_none());
+    }
+
+    /// Zen on 23 December 2026, with a song started from YouTube Music's first page: neither the
+    /// player nor its sound had the song's name, and the bar still knew the song before.
+    #[test]
+    fn a_song_from_the_first_page_is_one_pill() {
+        let player = |title: &str| PlayerMatchInfo {
+            name: "org.mpris.MediaPlayer2.firefox.instance_1_92".into(),
+            identity: "Mozilla zen".into(),
+            title: title.into(),
+            page: "YouTube Music".into(),
+            pid: Some(11873),
+        };
+        let stream = |id, name: &str| make_stream(id, "Zen", name, Some(11873), true, false, false);
+        let one = [stream(78, "YouTube Music")];
+        for title in ["The song before", "The new song", "YouTube Music"] {
+            assert!(
+                select_extra_media_streams(&[player(title)], &one).is_empty(),
+                "{title}"
+            );
+        }
+        // The tab has its name again before the player does.
+        let named = [stream(78, "The new song | YouTube Music")];
+        assert!(select_extra_media_streams(&[player("YouTube Music")], &named).is_empty());
+        // A second tab with sound is still a pill of its own.
+        let two = [
+            stream(78, "YouTube Music"),
+            stream(90, "Some Video - YouTube"),
+        ];
+        let extra = select_extra_media_streams(&[player("The new song")], &two);
+        assert_eq!(extra.iter().map(|s| s.id).collect::<Vec<_>>(), [90]);
+    }
+
+    fn make_stream(
+        id: u32,
+        app: &str,
+        media: &str,
+        pid: Option<u32>,
+        running: bool,
+        muted: bool,
+        input: bool,
+    ) -> AudioStream {
+        AudioStream {
+            id,
+            app_name: app.into(),
+            media_name: media.into(),
+            icon_name: String::new(),
+            volume: 1.0,
+            muted,
+            input,
+            running,
+            pid,
+            target: Some(1),
+        }
+    }
+
+    #[test]
+    fn zen_youtube_and_youtube_music_simultaneous_emits_second_pill() {
+        let players = vec![PlayerMatchInfo {
+            name: "org.mpris.MediaPlayer2.firefox.instance_1_244".into(),
+            identity: "Mozilla zen".into(),
+            title: "(1637) SteamOS Is Free Now… - YouTube".into(),
+            page: "(1637) SteamOS Is Free Now… - YouTube".into(),
+            pid: Some(30732),
+        }];
+        let streams = vec![
+            make_stream(
+                79,
+                "Zen",
+                "ユーエンミー - You & Me | YouTube Music",
+                Some(30732),
+                true,
+                false,
+                false,
+            ),
+            make_stream(
+                83,
+                "Zen",
+                "(1638) SteamOS Is Free Now… - YouTube",
+                Some(30732),
+                true,
+                false,
+                false,
+            ),
+        ];
+        let extra = select_extra_media_streams(&players, &streams);
+        assert_eq!(extra.len(), 1);
+        assert_eq!(extra[0].id, 79);
+    }
+
+    #[test]
+    fn two_identical_youtube_tabs_still_emits_second_stream() {
+        let players = vec![PlayerMatchInfo {
+            name: "org.mpris.MediaPlayer2.firefox.instance_1_244".into(),
+            identity: "Mozilla zen".into(),
+            title: "Same Video - YouTube".into(),
+            page: "Same Video - YouTube".into(),
+            pid: Some(30732),
+        }];
+        let streams = vec![
+            make_stream(
+                79,
+                "Zen",
+                "Same Video - YouTube",
+                Some(30732),
+                true,
+                false,
+                false,
+            ),
+            make_stream(
+                83,
+                "Zen",
+                "Same Video - YouTube",
+                Some(30732),
+                true,
+                false,
+                false,
+            ),
+        ];
+        let extra = select_extra_media_streams(&players, &streams);
+        assert_eq!(extra.len(), 1);
+        assert_eq!(extra[0].id, 83);
+    }
+
+    #[test]
+    fn native_mpris_and_non_browser_streams_are_not_duplicated() {
+        let players = vec![PlayerMatchInfo {
+            name: "org.mpris.MediaPlayer2.spotify".into(),
+            identity: "Spotify".into(),
+            title: "Song Title".into(),
+            page: "Song Title".into(),
+            pid: Some(500),
+        }];
+        let streams = vec![
+            make_stream(10, "Spotify", "Spotify", Some(500), true, false, false),
+            make_stream(11, "Steam", "Game Audio", Some(600), true, false, false),
+            make_stream(
+                12,
+                "Zen",
+                "Paused Video - YouTube",
+                Some(700),
+                false,
+                false,
+                false,
+            ),
+            make_stream(13, "Zen", "Mic Input", Some(700), true, false, true),
+            make_stream(
+                14,
+                "Zen",
+                "Muted Music | YouTube Music",
+                Some(700),
+                true,
+                true,
+                false,
+            ),
+        ];
+        let extra = select_extra_media_streams(&players, &streams);
+        assert_eq!(extra.len(), 1);
+        assert_eq!(extra[0].id, 14);
+    }
+
+    #[test]
+    fn muting_or_pausing_main_browser_tab_keeps_secondary_tab_pill() {
+        // Main Zen MPRIS tab is muted/paused so its PipeWire stream corks/closes, leaving only the
+        // secondary YouTube tab running. The secondary tab must NOT be claimed by the main MPRIS slot.
+        let players = vec![PlayerMatchInfo {
+            name: "org.mpris.MediaPlayer2.firefox.instance_1_244".into(),
+            identity: "Mozilla zen".into(),
+            title: "EYE/花たん(cover) | YouTube Music".into(),
+            page: "EYE/花たん(cover) | YouTube Music".into(),
+            pid: Some(30732),
+        }];
+        let streams = vec![
+            make_stream(
+                79,
+                "Zen",
+                "EYE/花たん(cover) | YouTube Music",
+                Some(30732),
+                false,
+                false,
+                false,
+            ),
+            make_stream(
+                83,
+                "Zen",
+                "(1637) SteamOS Is Free Now… - YouTube",
+                Some(30732),
+                true,
+                false,
+                false,
+            ),
+        ];
+        let extra = select_extra_media_streams(&players, &streams);
+        assert_eq!(extra.len(), 1);
+        assert_eq!(extra[0].id, 83);
+
+        // MediaSession short title still deduplicates its matching tab without stealing another.
+        assert!(titles_match("Usseewa", "Usseewa | YouTube Music"));
+        assert!(!titles_match(
+            "EYE/花たん(cover) | YouTube Music",
+            "SteamOS - YouTube"
+        ));
+    }
+
+    #[test]
+    fn strips_youtube_suffixes_and_ignores_placeholders_in_peek_text() {
+        assert_eq!(
+            short_media_peek_title("EYE/花たん(cover) | YouTube Music").as_deref(),
+            Some("EYE/花たん(cover)")
+        );
+        assert_eq!(
+            short_media_peek_title("SteamOS Is Free Now… - YouTube").as_deref(),
+            Some("SteamOS Is Free Now…")
+        );
+        assert_eq!(short_media_peek_title("YouTube Music"), None);
+        assert_eq!(short_media_peek_title("YouTube"), None);
+        assert_eq!(short_media_peek_title("   "), None);
+    }
+
+    #[test]
+    fn volume_helpers_step_and_hold_target() {
+        assert_eq!(stepped_volume(1.0, -1), 0.98);
+        assert_eq!(stepped_volume(0.0, -1), 0.0);
+        assert_eq!(stepped_volume(0.97, 2), 1.0);
+        assert_eq!(stepped_volume(0.5, 3), 0.56);
+
+        let t0 = Instant::now();
+        assert_eq!(
+            volume_base(Some((0.84, t0)), 1.0, t0 + Duration::from_millis(500)),
+            0.84
+        );
+        assert_eq!(
+            volume_base(Some((0.84, t0)), 1.0, t0 + VOL_TARGET_HOLD),
+            1.0
+        );
+        assert_eq!(volume_base(None, 0.72, t0), 0.72);
+    }
+}

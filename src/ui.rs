@@ -110,13 +110,28 @@ pub fn island() -> Div {
         .dyn_style(|s| s.bg(pill_bg(0.34)))
 }
 
-/// Gives `node` Material's state layer and ripples, in its own shape, in `color`.
+/// Shows that `node` is under the pointer or pressed: it brightens a little in its own shape, in
+/// `color`, and gives way under a press.
 pub fn pressable(node: Div, color: impl Role) -> Div {
     let ink = Ink::new(move |c: &ColorScheme| color(c), || false);
-    ink.paint(ink.listen(node))
+    let pressed = ink.pressed;
+    squish(ink.paint(ink.listen(node)), move || pressed.get(), 0.97)
 }
 
-/// A round button of an icon, `size` across, with its state layer.
+/// `node`, shrunk to `to` of its size while it is pressed, springing back after.
+pub fn squish(node: Div, pressed: impl Fn() -> bool + 'static, to: f32) -> Div {
+    let size = follow(
+        move || if pressed() { to } else { 1.0 },
+        Spring::from_ratio(520.0, 0.62),
+    );
+    node.dyn_style(move |s| {
+        let k = size.get();
+        // Left alone at rest, for what else sizes it.
+        if (k - 1.0).abs() > 0.0005 { s.scale(k) } else { s }
+    })
+}
+
+/// A round button of an icon, `size` across, that brightens under the pointer.
 pub fn icon_btn(symbol: &'static Symbol, size: f32, color: impl Role) -> Div {
     pressable(
         div()
@@ -128,6 +143,51 @@ pub fn icon_btn(symbol: &'static Symbol, size: f32, color: impl Role) -> Div {
             .rounded(size / 2.0)
             .child(sym(symbol, (size * 0.55).round(), color)),
         color,
+    )
+}
+
+/// A glyph on its own that does something: no shape around it, only brighter under the pointer.
+/// What is under it does not get the click.
+pub fn bare_button(
+    glyph: impl Fn() -> crate::brand_icons::Glyph + 'static,
+    size: f32,
+    enabled: impl Fn() -> bool + Copy + 'static,
+    f: impl Fn() + 'static,
+) -> Div {
+    let hovered = signal(false);
+    let pressed = signal(false);
+    let glyph = memo(glyph);
+    let light = follow(
+        move || match (enabled(), hovered.get()) {
+            (false, _) => 0.28f32,
+            (true, false) => 0.86,
+            (true, true) => 1.0,
+        },
+        Transition::ms(140).ease_out(),
+    );
+    squish(
+        div()
+            .size(size + 8.0)
+            .flex()
+            .items_center()
+            .justify_center()
+            .flex_none()
+            .cursor(CursorIcon::Pointer)
+            .on_hover(move |h| hovered.set(h))
+            .on_active(move |a| pressed.set(a))
+            .on_click(move |e| {
+                e.stop_propagation();
+                if untrack(enabled) {
+                    f();
+                }
+            })
+            .child(
+                div()
+                    .dyn_style(move |s| s.opacity(light.get()))
+                    .child(dyn_view(move || glyph.get().view(size))),
+            ),
+        move || pressed.get(),
+        0.86,
     )
 }
 
@@ -326,4 +386,141 @@ pub fn launcher_glyph(
                 )
             })),
     )
+}
+
+/// Formats an elapsed duration cleanly as `MM:SS` or `H:MM:SS`.
+pub fn format_elapsed(d: Duration) -> String {
+    let total = d.as_secs();
+    let hours = total / 3600;
+    let mins = (total / 60) % 60;
+    let secs = total % 60;
+    if hours > 0 {
+        format!("{hours}:{mins:02}:{secs:02}")
+    } else {
+        format!("{mins}:{secs:02}")
+    }
+}
+
+/// Smooth Apple-style deceleration curve with zero bounce for slide-fade transitions.
+pub fn apple_fluid(ms: u64) -> Transition {
+    Transition::ms(ms).cubic_bezier(0.32, 0.72, 0.0, 1.0)
+}
+
+/// A line that shows how far something is and that can be clicked or dragged. It has no handle.
+/// Rests as a crisp `4px` rounded line and springs smoothly to `9px` on hover and `10px` on drag.
+pub fn apple_scrubber(
+    value: impl Fn() -> f32 + Copy + 'static,
+    tint: impl Fn() -> Color + Copy + 'static,
+    enabled: impl Fn() -> bool + Copy + 'static,
+    on_preview: impl Fn(Option<f32>) + 'static,
+    on_commit: impl Fn(f32) + 'static,
+) -> Div {
+    let on_preview = Rc::new(on_preview);
+    let on_commit = Rc::new(on_commit);
+    let hovered = signal(false);
+    let dragging = signal(false);
+    let thickness = follow(
+        move || {
+            if dragging.get() {
+                10.0_f32
+            } else if hovered.get() && enabled() {
+                9.0_f32
+            } else {
+                4.0_f32
+            }
+        },
+        Spring::from_ratio(360.0, 0.96),
+    );
+    let bright = follow(
+        move || {
+            if dragging.get() {
+                1.0_f32
+            } else if hovered.get() && enabled() {
+                0.85_f32
+            } else {
+                0.0_f32
+            }
+        },
+        Spring::from_ratio(320.0, 0.98),
+    );
+    let ratio_of = |local_x: f32, width: i32| (local_x / width.max(1) as f32).clamp(0.0, 1.0);
+    let p_drag = on_preview.clone();
+    let c_drag = on_commit.clone();
+
+    let track = div()
+        .w_full()
+        .flex()
+        .flex_row()
+        .items_center()
+        .overflow_hidden()
+        .dyn_style(move |s| {
+            let h = thickness.get().clamp(3.0, 12.0);
+            let b = bright.get().clamp(0.0, 1.0);
+            s.h(h)
+                .rounded(h / 2.0)
+                .bg(rgba(0xffffff00).with_alpha(0.20 + 0.08 * b))
+        })
+        .child(div().h_full().dyn_style(move |s| {
+            let pct = (value().clamp(0.0, 1.0) * 100.0).clamp(0.0, 100.0);
+            let b = bright.get().clamp(0.0, 1.0);
+            s.w(Length::Percent(pct))
+                .bg(tint().with_alpha(0.78 + 0.18 * b))
+        }));
+
+    div()
+        .relative()
+        .w_full()
+        .h(24.0_f32)
+        .flex()
+        .items_center()
+        .flex_none()
+        .on_hover(move |h| hovered.set(h))
+        .on_click(move |e| {
+            e.stop_propagation();
+            if untrack(enabled) {
+                on_commit(ratio_of(e.local.x, e.rect.width));
+            }
+        })
+        .on_grab(move |e| {
+            if !untrack(enabled) {
+                return;
+            }
+            let ratio = ratio_of(e.local.x, e.rect.width);
+            match e.phase {
+                GrabPhase::Start | GrabPhase::Move => {
+                    dragging.set(true);
+                    p_drag(Some(ratio));
+                }
+                GrabPhase::End => {
+                    dragging.set(false);
+                    c_drag(ratio);
+                }
+                GrabPhase::Cancel => {
+                    dragging.set(false);
+                    p_drag(None);
+                }
+            }
+        })
+        .dyn_style(move |s| {
+            if enabled() {
+                s.cursor(CursorIcon::Pointer)
+            } else {
+                s
+            }
+        })
+        .child(track)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::format_elapsed;
+    use std::time::Duration;
+
+    #[test]
+    fn formats_elapsed_durations_compactly() {
+        assert_eq!(format_elapsed(Duration::from_secs(0)), "0:00");
+        assert_eq!(format_elapsed(Duration::from_secs(9)), "0:09");
+        assert_eq!(format_elapsed(Duration::from_secs(125)), "2:05");
+        assert_eq!(format_elapsed(Duration::from_secs(3723)), "1:02:03");
+    }
 }
