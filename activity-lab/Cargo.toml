@@ -1,0 +1,29 @@
+[package]
+name = "activity-lab"
+version = "0.1.0"
+edition = "2024"
+description = "Triggers the Live Activities of a running shoji-bar-4, and cleans up after itself"
+license = "MIT OR Apache-2.0"
+publish = false
+
+# On its own, so that the bar's manifest and lock file don't know of it.
+[workspace]
+
+[dependencies]
+anti-webui = { git = "https://github.com/roland-mgn/AntiWebUI.git", branch = "fix/persistent-notification-expiry" }
+anti-webui-md3e = { git = "https://github.com/roland-mgn/AntiWebUI.git", branch = "fix/persistent-notification-expiry" }
+libc = "0.2"
+serde_json = "1"
+zbus = "5.15"
+
+[profile.dev]
+opt-level = 1
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+opt-level = 3
+debug = false
+
+[patch."https://github.com/roland-mgn/AntiWebUI.git"]
+anti-webui = { path = "/home/theowl77/プロジェクト/AntiWebUI/src/anti-webui" }
+anti-webui-md3e = { path = "/home/theowl77/プロジェクト/AntiWebUI/src/anti-webui-md3e" }

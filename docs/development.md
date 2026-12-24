@@ -54,6 +54,23 @@ shoji-bar-4 preview islands swipe.png --demo-activities --at 0=gpu --swipe 800,2
 - **`--key K`**: after the clicks, presses a key (`ArrowDown`, `ArrowUp`, `Enter`, `Delete`, `Escape`), or types K if it is a character. It can be given more than once.
 - **`--click-frames N`**: how many frames to run after a click (20 by default). Make it small to catch an animation a click starts from its beginning.
 
+## Activity Lab
+
+`activity-lab/` is a small program of its own that triggers the Live Activities in the running bar: real builds, copies and players, and messages like those of the AI assistants and the browser. The bar itself doesn't know of it.
+
+```sh
+cargo run --manifest-path activity-lab/Cargo.toml                  # the window
+cargo run --manifest-path activity-lab/Cargo.toml -- list          # what there is
+cargo run --manifest-path activity-lab/Cargo.toml -- run urgent    # one of them, from a terminal
+cargo run --manifest-path activity-lab/Cargo.toml -- stop          # ends it and cleans up
+```
+
+- **Files** are in `/tmp/activity-lab-<uid>/` and are deleted two minutes after a test, for Open, Run and Show in folder to work until then. The download in Zen is in the Downloads folder, under a random name, and goes too.
+- **Cleaning up** is done by a second process (`activity-lab janitor`), also when the lab crashes or is killed. In the bar it only takes back what is called `lab-…`.
+- **What stays**: about ten `lab-…` times in `cargo-history.json`, Zen's own list of downloads, and what the sound system remembers of the silent microphone's mute.
+- **Not in it**: pacman and Steam, whose files the bar watches in the system's own places, and an NVIDIA card that slows itself down (`DEMO_GPU` above shows that).
+- `picture out.png [cargo|transfers|ai|…] [--running] [--no-bar] [--live X,Y]` draws its window to a file.
+
 ## Layer lifecycle tests
 
 `src/shell_layer.rs` owns shell-surface creation, output binding, placement-driven reconfiguration and closing. Production uses its Wayland adapter; unit tests use the recording adapter through the same `open_bar` and `install_panels` interface. This covers multi-output assignment, unrelated-setting isolation, in-place placement updates and panel input changes without a compositor.
