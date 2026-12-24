@@ -14,6 +14,7 @@
 //! 5. **Zen Web AIs**: background `list_ai_tabs` poll every `3s` strictly while a Zen window is open
 
 use crate::panels;
+use crate::pill_stack::{self, Entry, News, Stack};
 use crate::settings::settings;
 use anti_webui::prelude::*;
 use anti_webui::shell::{Notification, toplevels};
@@ -252,14 +253,18 @@ impl AiTask {
 
 #[derive(Clone, PartialEq)]
 pub struct AiProviderPill {
-    pub provider: AiProvider,
     pub slug: String,
     pub label: String,
     pub accent: Color,
-    pub task_count: usize,
+    /// Whether any of its sessions waits for an answer.
     pub needs_input: bool,
-    pub all_done: bool,
-    pub compact_text: String,
+    /// Of the session in front:
+    pub front: String,
+    pub asks: bool,
+    pub done: bool,
+    /// "2/5", if it has a list of steps.
+    pub steps: Option<String>,
+    pub since: Instant,
     pub peek_token: String,
     pub peek_text: Option<String>,
     pub session_key: String,
@@ -1264,10 +1269,10 @@ pub fn list_json() -> String {
     serde_json::Value::Array(arr).to_string()
 }
 
-pub fn provider_pills() -> Vec<AiProviderPill> {
-    let list = store().tasks.get();
+/// The sessions of every provider, the ones that started first at the front.
+fn sessions() -> Vec<(AiProvider, Vec<AiTask>)> {
     let mut grouped: Vec<(AiProvider, Vec<AiTask>)> = Vec::new();
-    for task in list {
+    for task in store().tasks.get() {
         if !task.provider.enabled() {
             continue;
         }
@@ -1278,88 +1283,118 @@ pub fn provider_pills() -> Vec<AiProviderPill> {
         }
     }
     grouped.sort_by_key(|(p, _)| (p.sort_rank(), p.slug()));
-
+    for (_, tasks) in &mut grouped {
+        tasks.sort_by(|a, b| (a.started_at, &a.task_id).cmp(&(b.started_at, &b.task_id)));
+    }
     grouped
+}
+
+fn pill_id(provider: &AiProvider) -> String {
+    format!("ai:{}", provider.slug())
+}
+
+/// What is behind each pill.
+pub fn stacks() -> Vec<Stack> {
+    sessions()
         .into_iter()
         .map(|(provider, tasks)| {
-            let needs_input = tasks.iter().any(AiTask::needs_input);
-            let all_done = tasks.iter().all(|t| matches!(t.state, AiTaskState::Done));
-            let task_count = tasks.len();
-            // Prefer a NeedsInput task, else the most recently updated Working task (breaking
-            // ties in favor of tasks with plan steps so `3/5` stays visible in the pill), else first.
-            let primary = tasks
-                .iter()
-                .find(|t| t.needs_input())
-                .or_else(|| {
-                    tasks
-                        .iter()
-                        .filter(|t| matches!(t.state, AiTaskState::Working))
-                        .max_by_key(|t| (t.updated_at, !t.steps.is_empty(), t.rev))
+            let entries = tasks
+                .into_iter()
+                .map(|t| Entry {
+                    id: t.task_id,
+                    news: match t.state {
+                        AiTaskState::NeedsInput { prompt, .. } => Some(News::Asks(prompt)),
+                        AiTaskState::Done => Some(News::Finished),
+                        AiTaskState::Working => None,
+                    },
                 })
-                .unwrap_or(&tasks[0]);
-
-            let step_str = primary.step_progress().map(|(d, n)| format!("{d}/{n}"));
-            let compact_text = if needs_input {
-                // The question takes the place of the count.
-                "?".into()
-            } else if all_done {
-                "Done".into()
-            } else {
-                match (step_str, task_count) {
-                    (Some(st), n) if n > 1 => format!("{n} · {st}"),
-                    (Some(st), _) => st,
-                    (None, n) if n > 1 => format!("{n}"),
-                    (None, _) => String::new(),
-                }
-            };
-
-            // Always its own color: that it asks or is done shows in other ways.
-            let accent = provider.accent();
-
-            let peek_text = if let AiTaskState::NeedsInput { kind, .. } = &primary.state {
-                Some(format!("{} · {}", provider.display_name(), kind.label()))
-            } else if all_done {
-                Some(format!("{} · Done", primary.title))
-            } else if let Some(step) = primary.current_step_title() {
-                Some(truncate_line(step, 38))
-            } else if !primary.focus.is_empty() {
-                Some(truncate_line(&primary.focus, 38))
-            } else {
-                Some(primary.title.clone())
-            };
-
-            let mut session_parts: Vec<&str> = tasks.iter().map(|t| t.task_id.as_str()).collect();
-            session_parts.sort_unstable();
-            let slug = provider.slug();
-            let peek_token = if needs_input {
-                format!("ai:{slug}:ask:{}", primary.rev)
-            } else if all_done {
-                format!("ai:{slug}:done:{}", primary.rev)
-            } else {
-                format!(
-                    "ai:{slug}:{}",
-                    primary
-                        .step_progress()
-                        .map(|(d, n)| format!("{d}/{n}"))
-                        .unwrap_or_else(|| primary.title.clone())
-                )
-            };
-
-            AiProviderPill {
-                label: provider.display_name(),
-                slug: slug.clone(),
-                provider,
-                accent,
-                task_count,
-                needs_input,
-                all_done,
-                compact_text,
-                peek_token,
-                peek_text,
-                session_key: session_parts.join(","),
-            }
+                .collect();
+            (pill_id(&provider), entries)
         })
         .collect()
+}
+
+/// The session a pill shows if nobody chose one: what waits for an answer, or else what works,
+/// rather with steps to tell of, and the newest of those.
+fn natural(tasks: &[AiTask]) -> Option<&AiTask> {
+    tasks
+        .iter()
+        .find(|t| t.needs_input())
+        .or_else(|| {
+            tasks
+                .iter()
+                .filter(|t| matches!(t.state, AiTaskState::Working))
+                .max_by_key(|t| (!t.steps.is_empty(), t.started_at))
+        })
+        .or(tasks.first())
+}
+
+pub fn provider_pills() -> Vec<AiProviderPill> {
+    sessions()
+        .iter()
+        .filter_map(|(provider, tasks)| {
+            let front = pill_stack::chosen(&pill_id(provider));
+            pill_of(provider, tasks, front.as_deref())
+        })
+        .collect()
+}
+
+/// The pill of `slug` with its session `front`.
+pub fn pill_with(slug: &str, front: &str) -> Option<AiProviderPill> {
+    sessions()
+        .iter()
+        .find(|(p, _)| p.slug() == slug)
+        .and_then(|(p, tasks)| pill_of(p, tasks, Some(front)))
+}
+
+fn pill_of(
+    provider: &AiProvider,
+    tasks: &[AiTask],
+    front: Option<&str>,
+) -> Option<AiProviderPill> {
+    let shown = tasks
+        .iter()
+        .find(|t| Some(t.task_id.as_str()) == front)
+        .or_else(|| natural(tasks))?;
+    let slug = provider.slug();
+    let steps = shown.step_progress().map(|(d, n)| format!("{d}/{n}"));
+    let asks = shown.needs_input();
+    let done = matches!(shown.state, AiTaskState::Done);
+    let peek_text = if let AiTaskState::NeedsInput { kind, .. } = &shown.state {
+        format!("{} · {}", provider.display_name(), kind.label())
+    } else if done {
+        format!("{} · Done", shown.title)
+    } else if let Some(step) = shown.current_step_title() {
+        truncate_line(step, 38)
+    } else if !shown.focus.is_empty() {
+        truncate_line(&shown.focus, 38)
+    } else {
+        shown.title.clone()
+    };
+    let says = if asks {
+        format!("ask:{}", shown.rev)
+    } else if done {
+        "done".into()
+    } else {
+        steps.clone().unwrap_or_else(|| shown.title.clone())
+    };
+    let mut session_parts: Vec<&str> = tasks.iter().map(|t| t.task_id.as_str()).collect();
+    session_parts.sort_unstable();
+    Some(AiProviderPill {
+        label: provider.display_name(),
+        // Always its own color: that it asks or is done shows in other ways.
+        accent: provider.accent(),
+        needs_input: tasks.iter().any(AiTask::needs_input),
+        front: shown.task_id.clone(),
+        asks,
+        done,
+        steps,
+        since: shown.started_at,
+        peek_token: format!("ai:{slug}:{}:{says}", shown.task_id),
+        peek_text: Some(peek_text),
+        session_key: session_parts.join(","),
+        slug,
+    })
 }
 
 pub fn tasks_for_provider(slug: &str) -> Vec<AiTask> {
@@ -2469,14 +2504,22 @@ mod tests {
             assert_eq!(pills.len(), 2);
             let cc_pill = pills
                 .iter()
-                .find(|p| p.provider == AiProvider::ClaudeCode)
+                .find(|p| p.slug == "claude-code")
                 .unwrap();
-            assert_eq!(cc_pill.task_count, 2);
-            assert_eq!(cc_pill.compact_text, "2 · 1/3");
+            assert_eq!(cc_pill.steps.as_deref(), Some("1/3"));
+            let cards = |slug: &str| {
+                let all = stacks();
+                let of = all.iter().find(|(id, _)| id == slug).unwrap();
+                of.1.iter().map(|e| e.id.clone()).collect::<Vec<_>>()
+            };
+            assert_eq!(cards("ai:claude-code"), ["s1", "s2"]);
+            assert_eq!(cards("ai:claude-desktop"), ["d1"]);
+            let other = pill_with("claude-code", "s2").unwrap();
+            assert_eq!((other.front.as_str(), other.steps), ("s2", None));
             assert!(
                 pills
                     .iter()
-                    .any(|p| p.provider == AiProvider::ClaudeDesktop)
+                    .any(|p| p.slug == "claude-desktop")
             );
             clear_all();
         });
@@ -2530,8 +2573,8 @@ mod tests {
             apply_event(ask("s1", AiProvider::ClaudeCode), now);
             let pills = provider_pills();
             assert_eq!(pills.len(), 1);
-            assert_eq!(pills[0].provider, AiProvider::ClaudeDesktop);
-            assert_eq!(pills[0].task_count, 1);
+            assert_eq!(pills[0].slug, "claude-desktop");
+            assert_eq!(stacks()[0].1.len(), 1);
             assert!(has_desktop_session());
 
             clear_all();

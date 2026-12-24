@@ -3,11 +3,16 @@
 //!
 //! `shoji-bar-4 preview <part> <out.png> [--width W] [--height H] [--scale S] [--light]
 //!  [--bar-position top|left|right] [--pointer X,Y] [--click X,Y] [--right-click X,Y]
-//!  [--drag X,Y:X,Y] [--escape] [--key K] [--late] [--ms N]`
+//!  [--middle-click X,Y] [--drag X,Y:X,Y] [--swipe X,Y:DX,DY] [--hold] [--escape] [--key K] [--late]
+//!  [--ms N]`
 //!
 //! The pointer and clicks are in logical pixels, and `--escape` presses Escape after the clicks;
-//! `--late` opens a panel a second and a half after the start, for pictures of it coming in; `--ms`
-//! says how long animations run before the picture is taken.
+//! `--swipe` moves two fingers on a touchpad, which stay on it with `--hold`; `--late` opens a panel
+//! a second and a half after the start, for pictures of it coming in; `--ms` says how long
+//! animations run before the picture is taken.
+//!
+//! With `--demo-activities` the pills show made-up activities. `DEMO_BUILD`, `DEMO_DONE` and
+//! `DEMO_GPU` choose what goes on in them.
 
 use crate::placement::{self, BarPlacement};
 use anti_webui::app::headless::write_png;
@@ -46,6 +51,8 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     let (default_w, default_h) = match part.as_str() {
         "bar" if at.is_vertical() => (placement::WIDTH as f32, 1000.0),
         "bar" => (1600.0, placement::HEIGHT as f32),
+        "pills" if at.is_vertical() => (56.0, 900.0),
+        "pills" => (900.0, 48.0),
         "title" if at.is_vertical() => (80.0, 80.0),
         "title" => (480.0, placement::HEIGHT as f32),
         "dock" => (900.0, 136.0),
@@ -84,6 +91,7 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
         .filter_map(|(i, a)| match a.as_str() {
             "--click" => Some((i, PointerButton::Primary)),
             "--right-click" => Some((i, PointerButton::Secondary)),
+            "--middle-click" => Some((i, PointerButton::Middle)),
             _ => None,
         })
         .filter_map(|(i, button)| Some((args.get(i + 1).cloned().and_then(point)?, button)))
@@ -125,6 +133,8 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
         ) {
             o.logical_size = SizeI::new(lw.round() as i32, lh.round() as i32);
         }
+        // What is here is drawn at the picture's scale, not the screen's.
+        o.scale = scale as f32;
         o
     });
     crate::settings::never_save();
@@ -135,6 +145,7 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
         crate::settings::settings().update(|s| s.bar_position = bar_position);
         crate::theme::install();
         if demo_activities {
+            crate::live_activities::install();
             crate::live_activities::install_preview_demo();
         }
         let backdrop = div()
@@ -176,6 +187,7 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
         }
         let view = match part.as_str() {
             "bar" => crate::bar::view(output, at),
+            "pills" => crate::live_activities::all_pills(output, at),
             // As ShojiWM lists them: the ones with windows and the active one. At 1.5 s a new,
             // empty one after the last is gone to; at 3 s the first, which leaves the empty one.
             "workspaces" => {
@@ -319,7 +331,7 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
                         };
                         bar.child(crate::bar::view(output.clone(), at))
                     })
-                    .child(div().absolute().inset(0.0).pointer_events_none().child(
+                    .child(div().absolute().inset(0.0).child(
                         crate::panels::view(output, crate::panels::Panel::LiveActivity),
                     ))
             }
@@ -416,6 +428,57 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
         }
         button(&mut ui, to_physical(to), false);
         step(&mut ui, &mut now, click_frames);
+    }
+    // `--swipe X,Y:DX,DY`, any number of times: two fingers on a touchpad that move what is there by
+    // so much, and `--hold` for them to stay after the last one.
+    let swipes: Vec<((f32, f32), (f32, f32))> = args
+        .iter()
+        .enumerate()
+        .filter(|(_, a)| *a == "--swipe")
+        .filter_map(|(i, _)| {
+            let (a, b) = args.get(i + 1)?.split_once(':')?;
+            Some((point(a.to_owned())?, point(b.to_owned())?))
+        })
+        .collect();
+    for (n, (at, by)) in swipes.iter().copied().enumerate() {
+        let position = to_physical(at);
+        ui.handle_event(WindowEvent::PointerMoved {
+            position,
+            modifiers: m,
+        });
+        step(&mut ui, &mut now, 2);
+        let gain = anti_webui::core::event::AXIS_MOTION_GAIN * scale as f32;
+        let started = Instant::now();
+        let fingers = |ui: &mut Ui, delta: (f32, f32), phase: ScrollPhase| {
+            ui.handle_event(WindowEvent::Scroll {
+                position,
+                delta_x: delta.0,
+                delta_y: delta.1,
+                modifiers: m,
+                source: ScrollSource::Touchpad,
+                phase,
+                time: started.elapsed().as_millis() as u32,
+            });
+        };
+        const PARTS: u32 = 12;
+        // What is scrolled goes against what the numbers say.
+        let part = |v: f32| -v * gain / PARTS as f32;
+        for i in 0..PARTS {
+            let phase = if i == 0 {
+                ScrollPhase::Began
+            } else {
+                ScrollPhase::Moved
+            };
+            fingers(&mut ui, (part(by.0), part(by.1)), phase);
+            step(&mut ui, &mut now, 1);
+        }
+        let last = n + 1 == swipes.len();
+        if !(last && args.iter().any(|a| a == "--hold")) {
+            fingers(&mut ui, (0.0, 0.0), ScrollPhase::Lifted { fling: true });
+        }
+        if !last {
+            step(&mut ui, &mut now, 40);
+        }
     }
     // `--key K`, any number of times, after the clicks: ArrowDown, ArrowUp, Enter, Delete, Escape,
     // or a character to type.

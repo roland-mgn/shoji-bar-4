@@ -7,16 +7,21 @@
 //!
 //! What a drop looks like on the way comes only from how wide it is, so turning back halfway needs
 //! nothing special.
+//!
+//! Two fingers pull an open island with them (`Swipe`): to the bar, which closes it, or along the
+//! bar, which goes to the island beside it. Its handle does the first with the pointer.
 
-use crate::panels::LiveTarget;
+use crate::live_activities;
+use crate::panels::{self, LiveTarget};
 use crate::placement::{BarPlacement, PANEL_EDGE, PanelSide, anchored_start};
 use crate::theme::{GLASS, GLASS_ALPHA, GLASS_SHADOW, live_fg};
 use crate::ui::apple_fluid;
+use anti_webui::core::event::AXIS_MOTION_GAIN;
 use anti_webui::core::geometry::{RectF, RectI};
 use anti_webui::prelude::*;
 use anti_webui::shell::prelude::*;
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -28,6 +33,8 @@ const REACH: f32 = 32.0;
 const STICK: f32 = 26.0;
 /// The pill of the islands the bar has no room for.
 pub const OVERFLOW: &str = "overflow";
+/// What an island is taller than its content, for the handle at its end.
+const HANDLE: f32 = 10.0;
 /// Longer than any drop takes to land.
 const LANDING_LIMIT: Duration = Duration::from_millis(900);
 
@@ -63,6 +70,132 @@ mod feel {
     pub fn resize() -> Spring {
         Spring::from_ratio(300.0, 0.94)
     }
+    /// One that was pulled, but not far enough.
+    pub fn back() -> Spring {
+        Spring::from_ratio(420.0, 0.82)
+    }
+
+    /// How far an island goes for what a touchpad says: as far as the pointer would for the same.
+    pub const FOLLOW: f32 = 1.0 / super::AXIS_MOTION_GAIN;
+    /// How far the fingers go before it is clear which way.
+    pub const LOCK: f32 = 6.0;
+    /// The part of the way that is enough to go on when they let go.
+    pub const ENOUGH: f32 = 1.0 / 3.0;
+    /// Faster than this, in pixels a second, is enough too.
+    pub const FLICK: f32 = 650.0;
+    /// How much it still gives where there is nowhere to go.
+    pub const TAUT: f32 = 0.22;
+    /// How far its content goes along with it to the bar.
+    pub const LIFT: f32 = 0.35;
+}
+
+/// Where an island is pulled.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Way {
+    /// To the bar.
+    Home,
+    /// Along the bar, to the next one.
+    Along,
+}
+
+/// What two fingers, or the pointer on the handle, have done so far.
+#[derive(Default)]
+struct Swipe {
+    way: Option<Way>,
+    /// To the bar, and along it to the next island.
+    by: (f32, f32),
+    /// Where it was lately, for how fast it is.
+    trail: VecDeque<(Instant, f32)>,
+    /// It scrolls what is in the island, all of it.
+    inside: bool,
+}
+
+impl Swipe {
+    /// Goes on by so much. `Some` once it is clear which way: how far it is that way now.
+    fn moved(&mut self, home: f32, along: f32, now: Instant) -> Option<(Way, f32)> {
+        self.by.0 += home;
+        self.by.1 += along;
+        let way = *match &mut self.way {
+            Some(way) => way,
+            none => {
+                if self.by.0.hypot(self.by.1) < feel::LOCK {
+                    return None;
+                }
+                none.insert(if self.by.0.abs() >= self.by.1.abs() {
+                    Way::Home
+                } else {
+                    Way::Along
+                })
+            }
+        };
+        let far = self.far(way);
+        self.trail.push_back((now, far));
+        while self
+            .trail
+            .front()
+            .is_some_and(|(t, _)| now.saturating_duration_since(*t) > Duration::from_millis(90))
+        {
+            self.trail.pop_front();
+        }
+        Some((way, far))
+    }
+
+    fn far(&self, way: Way) -> f32 {
+        match way {
+            Way::Home => self.by.0,
+            Way::Along => self.by.1,
+        }
+    }
+
+    /// In pixels a second, 0 if the fingers rested before they left.
+    fn speed(&self, now: Instant) -> f32 {
+        let (Some(first), Some(last)) = (self.trail.front(), self.trail.back()) else {
+            return 0.0;
+        };
+        let took = last.0.saturating_duration_since(first.0).as_secs_f32();
+        if took < 0.004 || now.saturating_duration_since(last.0) > Duration::from_millis(70) {
+            return 0.0;
+        }
+        (last.1 - first.1) / took
+    }
+}
+
+/// Whether what was pulled `far` out of `whole` goes on when it is let go at this speed.
+fn goes_on(far: f32, speed: f32, whole: f32) -> bool {
+    let (far, speed) = if far < 0.0 { (-far, -speed) } else { (far, speed) };
+    if speed < -feel::FLICK * 0.5 {
+        // It is on its way back.
+        return false;
+    }
+    far > whole * feel::ENOUGH || (far > feel::LOCK * 2.0 && speed > feel::FLICK)
+}
+
+/// The island that is at `goal` with its far edge pulled `by` to its pill at `home`: the edge goes
+/// with the fingers, and the rest follows slowly at first. The other way it only gives a little.
+fn pulled_home(goal: RectF, home: RectF, by: f32, side: PanelSide) -> RectF {
+    let (l, t, r, b) = (goal.x, goal.y, goal.x + goal.width, goal.y + goal.height);
+    let (hl, ht, hr, hb) = (home.x, home.y, home.x + home.width, home.y + home.height);
+    let whole = match side {
+        PanelSide::Below => b - hb,
+        PanelSide::Left => r - hr,
+        PanelSide::Right => hl - l,
+    }
+    .max(1.0);
+    let k = (by / whole).clamp(0.0, 1.0);
+    let edge = if by < 0.0 {
+        (by * feel::TAUT).max(-24.0)
+    } else {
+        by.min(whole)
+    };
+    let k = k * k;
+    let mix = |a: f32, b: f32| a + (b - a) * k;
+    let (mut nl, nt, mut nr, mut nb) = (mix(l, hl), mix(t, ht), mix(r, hr), mix(b, hb));
+    match side {
+        PanelSide::Below => nb = b - edge,
+        PanelSide::Left => nr = r - edge,
+        PanelSide::Right => nl = l + edge,
+    }
+    RectF::new(nl, nt, (nr - nl).max(1.0), (nb - nt).max(1.0))
 }
 
 #[derive(ShaderParams, Clone, Copy)]
@@ -218,6 +351,12 @@ struct Drop {
     anchor: Signal<(f32, f32)>,
     /// How tall its content is, 0 before it has been laid out.
     height: Signal<f32>,
+    /// Which way it is pulled now, and how far.
+    held: Signal<Option<(Way, f32)>>,
+    /// How far its content has gone along to the bar.
+    lift: Animated<f32>,
+    /// Whether its handle is an arrow: it is pressed, or the island is pulled to the bar.
+    arrow: Signal<bool>,
 }
 
 impl Drop {
@@ -235,6 +374,9 @@ impl Drop {
             has_pill: signal(false),
             anchor: signal((0.0, 0.0)),
             height: signal(0.0),
+            held: signal(None),
+            lift: animated(0.0),
+            arrow: signal(false),
         }
     }
 
@@ -303,7 +445,7 @@ impl Stage {
 
     /// Where the island of a drop goes.
     fn goal(&self, d: &Drop) -> RectF {
-        let h = d.height.get().min(self.tallest).max(30.0);
+        let h = d.height.get().min(self.tallest).max(30.0) + HANDLE;
         let (x, y) = d.anchor.get();
         let clear = self.at.clearance();
         match self.at.side() {
@@ -316,6 +458,62 @@ impl Stage {
                 h,
             ),
         }
+    }
+
+    /// Where one is that is held.
+    fn pulled(&self, d: &Drop, goal: RectF, way: Way, by: f32) -> RectF {
+        match (way, self.at.side()) {
+            (Way::Home, side) => pulled_home(goal, d.home.get_untracked(), by, side),
+            (Way::Along, PanelSide::Below) => RectF::new(goal.x - by, goal.y, goal.width, goal.height),
+            (Way::Along, _) => RectF::new(goal.x, goal.y - by, goal.width, goal.height),
+        }
+    }
+
+    /// The island beside the one of `d`.
+    fn beside(&self, d: &Drop, step: isize) -> Option<LiveTarget> {
+        let from = d.shown.with_untracked(|s| s.as_ref().map(|s| s.target.clone()))?;
+        live_activities::neighbor(&self.output, &from, step)
+    }
+
+    /// Holds a drop where it is pulled to.
+    fn hold(&self, d: &Drop, way: Way, by: f32) {
+        let by = match way {
+            Way::Home => {
+                d.lift.set(by.max(0.0) * feel::LIFT);
+                d.arrow.set_if_changed(by > 2.0);
+                by
+            }
+            Way::Along if self.beside(d, 1).is_none() => by * feel::TAUT,
+            Way::Along => by,
+        };
+        d.held.set(Some((way, by)));
+    }
+
+    /// Lets go of it: it goes on where it was pulled to, or back.
+    fn let_go(&self, d: &Drop, way: Way, by: f32, speed: f32) {
+        let goal = untrack(|| self.goal(d));
+        let along = self.at.is_vertical();
+        let whole = match way {
+            Way::Home if along => goal.width,
+            // No further for a very tall one.
+            Way::Home => goal.height.min(360.0),
+            Way::Along if along => goal.height.min(WIDTH),
+            Way::Along => goal.width,
+        };
+        if goes_on(by, speed, whole) {
+            match way {
+                Way::Home if by > 0.0 => return panels::close(),
+                Way::Along => {
+                    if let Some(next) = self.beside(d, if by > 0.0 { 1 } else { -1 }) {
+                        return panels::open_live_activity(&self.output, next, None);
+                    }
+                }
+                Way::Home => {}
+            }
+        }
+        d.lift.spring_to(0.0, feel::back());
+        d.arrow.set(false);
+        d.held.set(None);
     }
 
     fn opening(&self, swap: bool) -> [Spring; 4] {
@@ -371,6 +569,8 @@ impl Stage {
         if let Some(d) = same {
             put(shared().landing, &self.key(&shown), false);
             d.shown.set_if_changed(Some(shown));
+            d.lift.set(0.0);
+            d.arrow.set(false);
             d.alpha.to(1.0, apple_fluid(120));
             d.swap.set(swap);
             d.open.set(true);
@@ -411,6 +611,9 @@ impl Stage {
             d.anchor
                 .set((home.x + home.width / 2.0, home.y + home.height / 2.0));
             d.height.set(0.0);
+            d.held.set(None);
+            d.lift.set(0.0);
+            d.arrow.set(false);
             d.put(home);
             d.alpha.set(if pill.is_some() { 1.0 } else { 0.0 });
             d.open.set(true);
@@ -428,6 +631,7 @@ impl Stage {
         let k = self.key(&shown);
         batch(|| {
             d.open.set(false);
+            d.held.set(None);
             // Its place in the bar comes back at once, and it is shown once the drop is there.
             put(shared().landing, &k, true);
             put(shared().away, &k, false);
@@ -602,6 +806,7 @@ pub fn stage(
         output.logical_size.width as f32,
         output.logical_size.height as f32,
     );
+    let scale = output.scale.max(1.0) as f32;
     let stage = Stage {
         output: output.name.as_str().into(),
         size,
@@ -629,16 +834,23 @@ pub fn stage(
     }
     for d in stage.drops {
         let stage = stage.clone();
+        let was_held = Cell::new(false);
         effect(move || {
             if d.shown.with(Option::is_none) || !d.open.get() || d.height.get() < 4.0 {
-                return;
+                return was_held.set(false);
             }
             let goal = stage.goal(&d);
+            if let Some((way, by)) = d.held.get() {
+                was_held.set(true);
+                return untrack(|| batch(|| d.put(stage.pulled(&d, goal, way, by))));
+            }
             untrack(|| {
                 let settled = d.way() > 0.97;
                 d.go(
                     goal,
-                    if settled {
+                    if was_held.replace(false) {
+                        [feel::back(); 4]
+                    } else if settled {
                         [feel::resize(); 4]
                     } else {
                         stage.opening(d.swap.get())
@@ -668,14 +880,23 @@ pub fn stage(
                 .drops
                 .iter()
                 .filter(|d| d.shown.with(Option::is_some))
-                .map(|d| {
-                    let r = stage.goal(d);
-                    RectI::new(
-                        r.x.floor() as i32,
-                        r.y.floor() as i32,
-                        r.width.ceil() as i32,
-                        r.height.ceil() as i32,
-                    )
+                .flat_map(|d| {
+                    let goal = stage.goal(d);
+                    // One that is pulled aside is there too. Where it was stays, or the pointer
+                    // would leave the layer and the fingers with it.
+                    let aside = d
+                        .held
+                        .get()
+                        .filter(|(way, _)| *way == Way::Along)
+                        .map(|(way, by)| stage.pulled(d, goal, way, by));
+                    [Some(goal), aside].into_iter().flatten().map(|r| {
+                        RectI::new(
+                            r.x.floor() as i32,
+                            r.y.floor() as i32,
+                            r.width.ceil() as i32,
+                            r.height.ceil() as i32,
+                        )
+                    })
                 })
                 .collect();
             untrack(|| stage.set_area(rects));
@@ -689,13 +910,13 @@ pub fn stage(
     let mut root = div().absolute().inset(0.0).child(stage.glass());
     for d in stage.drops {
         let (body, light, face) = (body.clone(), light.clone(), face.clone());
-        let tallest = stage.tallest;
+        let stage = stage.clone();
         root = root.child(for_each(
             move || d.shown.get().into_iter().collect::<Vec<_>>(),
             Clone::clone,
             move |shown: Shown| {
                 let light = light(&shown.target);
-                drop_view(d, tallest, light, body(shown.target), face(shown.pill))
+                drop_view(&stage, d, scale, light, body(shown.target), face(shown.pill))
             },
         ));
     }
@@ -703,7 +924,16 @@ pub fn stage(
 }
 
 /// What is in a drop, cut to its shape: the island and, near the bar, the pill's own look.
-fn drop_view(d: Drop, tallest: f32, light: Option<Div>, body: Div, face: Div) -> Div {
+fn drop_view(
+    stage: &Stage,
+    d: Drop,
+    scale: f32,
+    light: Option<Div>,
+    body: Div,
+    face: Div,
+) -> Div {
+    let tallest = stage.tallest;
+    let scrolled = Rc::new(Cell::new(0.0f32));
     let fade = follow(
         move || if d.open.get() { 1.0f32 } else { 0.0 },
         Transition::ms(110).ease_out(),
@@ -723,6 +953,7 @@ fn drop_view(d: Drop, tallest: f32, light: Option<Div>, body: Div, face: Div) ->
         .absolute()
         .overflow_hidden()
         .on_click(|e| e.stop_propagation())
+        .on_scroll(two_fingers(stage.clone(), d, scale, scrolled.clone()))
         .dyn_style(move |s| {
             let r = d.rect();
             s.left(r.x)
@@ -739,18 +970,26 @@ fn drop_view(d: Drop, tallest: f32, light: Option<Div>, body: Div, face: Div) ->
     view.child(
         div()
             .absolute()
-            .top(0.0_f32)
             .w(WIDTH)
             .dyn_style(move |s| {
                 let c = clear.get();
+                let lift = d.lift.get();
+                // Fainter the closer it is pulled to the bar.
+                let gone = (lift / feel::LIFT / d.height.get().max(60.0)).clamp(0.0, 1.0);
                 let s = s
+                    .top(-lift)
                     .left((d.right.get() - d.left.get() - WIDTH) / 2.0)
-                    .opacity(c);
+                    .opacity(c * (1.0 - 0.75 * gone));
                 let s = if c > 0.98 { s } else { s.blur((1.0 - c) * 7.0) };
                 if c > 0.5 { s } else { s.pointer_events_none() }
             })
             .child(
-                div().w_full().max_h(tallest).overflow_y_scroll().child(
+                div()
+                    .w_full()
+                    .max_h(tallest)
+                    .overflow_y_scroll()
+                    .on_scrolled(move |at| scrolled.set(at.y as f32))
+                    .child(
                     div()
                         .w_full()
                         .flex_none()
@@ -763,6 +1002,16 @@ fn drop_view(d: Drop, tallest: f32, light: Option<Div>, body: Div, face: Div) ->
                 ),
             ),
     )
+    .child(handle(stage.clone(), d, scale).dyn_style(move |s| {
+        let c = clear.get();
+        // The arrow goes a part of the way with the island, so that a quick click shows it too.
+        let s = s.opacity(if d.arrow.get() {
+            smooth(0.3, 0.85, d.way())
+        } else {
+            c
+        });
+        if c > 0.5 { s } else { s.pointer_events_none() }
+    }))
     .child(
         div()
             .absolute()
@@ -785,9 +1034,233 @@ fn drop_view(d: Drop, tallest: f32, light: Option<Div>, body: Div, face: Div) ->
     )
 }
 
+/// How far a movement on the output goes to the bar, and along it to the next island.
+fn ways(at: BarPlacement, right: f32, down: f32) -> (f32, f32) {
+    match at.side() {
+        PanelSide::Below => (-down, -right),
+        PanelSide::Left => (-right, -down),
+        PanelSide::Right => (right, -down),
+    }
+}
+
+/// Pulls the island of `d` along with two fingers on it. `scrolled` is how far down its content is.
+fn two_fingers(
+    stage: Stage,
+    d: Drop,
+    scale: f32,
+    scrolled: Rc<Cell<f32>>,
+) -> impl Fn(&ScrollEvent) + 'static {
+    let swipe = RefCell::new(Swipe::default());
+    move |e| {
+        if e.source != ScrollSource::Touchpad {
+            return;
+        }
+        let now = Instant::now();
+        let mut sw = swipe.borrow_mut();
+        match e.phase {
+            ScrollPhase::Began | ScrollPhase::Moved => {
+                if e.phase == ScrollPhase::Began {
+                    *sw = Swipe::default();
+                }
+                // Not one that still opens, or closes.
+                if sw.inside || !untrack(|| d.open.get() && (sw.way.is_some() || d.way() > 0.97)) {
+                    return;
+                }
+                let px = |v: f32| v / scale * feel::FOLLOW;
+                let undecided = sw.way.is_none();
+                // What scrolls goes against what the numbers say.
+                let (home, along) = ways(stage.at, -px(e.delta_x), -px(e.delta_y));
+                let Some((way, far)) = sw.moved(home, along, now) else {
+                    return e.stop_propagation();
+                };
+                if undecided {
+                    let vertical = (way == Way::Home) != stage.at.is_vertical();
+                    let room = d.height.get_untracked() - stage.tallest;
+                    let down = e.delta_y > 0.0;
+                    if vertical
+                        && room > 1.0
+                        && (if down { scrolled.get() < room - 1.0 } else { scrolled.get() > 1.0 })
+                    {
+                        sw.inside = true;
+                        return;
+                    }
+                }
+                e.stop_propagation();
+                drop(sw);
+                stage.hold(&d, way, far);
+            }
+            ScrollPhase::Lifted { .. } => {
+                let held = sw.way.filter(|_| !sw.inside);
+                if let Some(way) = held {
+                    let (far, speed) = (sw.far(way), sw.speed(now));
+                    drop(sw);
+                    e.stop_propagation();
+                    if untrack(|| d.held.get()).is_some() {
+                        stage.let_go(&d, way, far, speed);
+                    }
+                }
+            }
+            // It has gone where it goes.
+            _ if sw.way.is_some() && !sw.inside => e.stop_propagation(),
+            _ => {}
+        }
+    }
+}
+
+/// The line at the end of an island. It gets longer and brighter under the pointer, and bends to an
+/// arrow to the bar when it is pressed. A click closes the island, and it can be pulled there too.
+fn handle(stage: Stage, d: Drop, scale: f32) -> Div {
+    let hovered = signal(false);
+    let from = Rc::new(Cell::new(None::<(f32, f32)>));
+    let swipe = Rc::new(RefCell::new(Swipe::default()));
+    let on = |is: bool| if is { 1.0f32 } else { 0.0 };
+    let lit = follow(
+        move || on(hovered.get() || d.arrow.get()),
+        Spring::from_ratio(420.0, 0.8),
+    );
+    let bent = follow(
+        move || on(d.arrow.get()),
+        Spring::from_ratio(900.0, 0.85),
+    );
+    // Two halves that lean against each other.
+    let half = move |side: f32| {
+        div().absolute().dyn_style(move |s| {
+            let (lit, bent) = (lit.get().max(0.0), bent.get().max(0.0));
+            let mix = |a: f32, b: f32, k: f32| a + (b - a) * k;
+            let thick = mix(2.5, 4.0, lit);
+            let whole = mix(mix(32.0, 46.0, lit), 27.0, bent);
+            // They lie over each other where they meet, by as much as they are thick.
+            let long = (whole + thick) / 2.0;
+            let lean = 30.0 * bent;
+            s.w(long)
+                .h(thick)
+                .rounded(thick / 2.0)
+                .left(48.0 - long / 2.0)
+                .top(10.0 - thick / 2.0 - bent)
+                .translate_x(side * (long - thick) / 2.0 * lean.to_radians().cos())
+                .rotate(side * lean)
+                .bg(Color::WHITE)
+        })
+    };
+    let (from_up, swipe_up, stage_up) = (from.clone(), swipe.clone(), stage.clone());
+    let (from_move, swipe_move) = (from.clone(), swipe.clone());
+    div()
+        .absolute()
+        .bottom(0.0_f32)
+        .left(0.0_f32)
+        .w_full()
+        .flex()
+        .justify_center()
+        .pointer_events_none()
+        .child(
+            div()
+                .relative()
+                .w(96.0_f32)
+                .h(20.0_f32)
+                .pointer_events_auto()
+                .cursor(CursorIcon::Pointer)
+                .on_hover(move |h| hovered.set(h))
+                .on_pointer_down(move |e| {
+                    if e.button == Some(PointerButton::Primary) {
+                        from.set(Some((e.position.x as f32, e.position.y as f32)));
+                        d.arrow.set(true);
+                        *swipe.borrow_mut() = Swipe::default();
+                    }
+                })
+                .on_pointer_move(move |e| {
+                    let Some((x, y)) = from_move.get() else {
+                        return;
+                    };
+                    let now = (e.position.x as f32, e.position.y as f32);
+                    from_move.set(Some(now));
+                    let (home, _) = ways(stage.at, (now.0 - x) / scale, (now.1 - y) / scale);
+                    let far = swipe_move.borrow_mut().moved(home, 0.0, Instant::now());
+                    if let Some((way, far)) = far {
+                        stage.hold(&d, way, far);
+                    }
+                })
+                .on_pointer_up(move |_| {
+                    if from_up.take().is_none() {
+                        return;
+                    }
+                    let sw = swipe_up.borrow();
+                    let pulled = sw.way.map(|w| (w, sw.far(w), sw.speed(Instant::now())));
+                    drop(sw);
+                    match pulled {
+                        Some((way, far, speed)) => stage_up.let_go(&d, way, far, speed),
+                        None => panels::close(),
+                    }
+                })
+                // Faint as a whole, as the halves lie over each other in the middle.
+                .child(
+                    div()
+                        .absolute()
+                        .inset(0.0)
+                        .child(half(-1.0))
+                        .child(half(1.0))
+                        .dyn_style(move |s| s.opacity(0.36 + 0.58 * lit.get().clamp(0.0, 1.0))),
+                ),
+        )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_swipe_keeps_the_way_it_began() {
+        let t = Instant::now();
+        let mut s = Swipe::default();
+        assert_eq!(s.moved(3.0, 1.0, t), None);
+        assert_eq!(s.moved(4.0, 1.0, t), Some((Way::Home, 7.0)));
+        // However far it goes the other way after that.
+        assert_eq!(s.moved(0.0, 90.0, t), Some((Way::Home, 7.0)));
+        let mut s = Swipe::default();
+        assert_eq!(s.moved(1.0, -9.0, t), Some((Way::Along, -9.0)));
+    }
+
+    #[test]
+    fn a_third_of_the_way_or_a_flick_is_enough() {
+        assert!(goes_on(101.0, 0.0, 300.0) && goes_on(-101.0, 0.0, 300.0));
+        assert!(!goes_on(90.0, 100.0, 300.0));
+        assert!(goes_on(30.0, 900.0, 300.0) && goes_on(-30.0, -900.0, 300.0));
+        // Hardly moved, and far enough but on its way back.
+        assert!(!goes_on(8.0, 900.0, 300.0) && !goes_on(150.0, -900.0, 300.0));
+    }
+
+    #[test]
+    fn the_speed_is_of_the_last_moment() {
+        let t = Instant::now();
+        let at = |ms| t + Duration::from_millis(ms);
+        let mut s = Swipe::default();
+        for i in 0..20u64 {
+            // Slow, then quick.
+            s.moved(if i < 10 { 0.7 } else { 10.0 }, 0.0, at(i * 10));
+        }
+        let quick = s.speed(at(195));
+        assert!((900.0..1100.0).contains(&quick), "{quick}");
+        assert_eq!(s.speed(at(400)), 0.0);
+    }
+
+    #[test]
+    fn the_edge_goes_with_the_fingers() {
+        let goal = RectF::new(1000.0, 44.0, WIDTH, 200.0);
+        let home = RectF::new(1200.0, 3.0, 60.0, 30.0);
+        for by in [0.0, 20.0, 70.0, 140.0] {
+            let r = pulled_home(goal, home, by, PanelSide::Below);
+            assert!((r.y + r.height - (244.0 - by)).abs() < 0.01);
+        }
+        // At the end it is the pill.
+        let r = pulled_home(goal, home, 500.0, PanelSide::Below);
+        assert!((r.x - home.x).abs() + (r.y - home.y).abs() + (r.width - 60.0).abs() < 0.01);
+        assert!((r.height - 30.0).abs() < 0.01);
+        // The other way it holds against it.
+        let r = pulled_home(goal, home, -50.0, PanelSide::Below);
+        assert!(r.height > 200.0 && r.height < 225.0);
+        let left = RectF::new(3.0, 500.0, 40.0, 60.0);
+        let r = pulled_home(RectF::new(60.0, 400.0, WIDTH, 200.0), left, 50.0, PanelSide::Left);
+        assert!((r.x + r.width - (60.0 + WIDTH - 50.0)).abs() < 0.01);
+    }
 
     #[test]
     fn the_shader_compiles() {

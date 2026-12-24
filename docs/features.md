@@ -12,6 +12,25 @@ Floating islands along the top, left or right. **Settings → Bar position** mov
 - **Notification bell**: opens the [notification center](#notification-center). A dot on it means something came that the notification center hasn't shown yet.
 - **Tray**, network, Bluetooth, volume and battery. A click on network, Bluetooth, volume and battery opens the [Control Center](#control-center). Tray menus open beside a vertical bar. Tray icons are resolved from absolute files, application-provided icon directories or the desktop icon theme, with supplied pixmaps and title initials as fallbacks.
 
+## Live Activities
+
+What goes on now, as pills in the bar: players, AI assistants, cargo builds, downloads and updates, the microphone, camera and screen in use, and the NVIDIA card while it is awake.
+
+- **Pills** are all the same size. Only the one for microphone, camera and screen is shorter for one of them and longer for all three. A pill grows for four seconds when it has news, and says what it is.
+- **Several in one pill**: when more than one session or download is in it, their edges show below. A middle click brings the next one to the front, where it stays until another one asks for something, fails or finishes.
+- **A click** opens the pill's island, a drop of dark glass that comes out of it. It closes by:
+  - its handle, the line at its end, which gets longer under the pointer and can be clicked or pulled,
+  - two fingers up on a touchpad, which it follows,
+  - a click anywhere else, or Escape.
+- **Two fingers sideways** go to the island of the next pill, starting over after the last. A third of the way or a quick flick is enough; otherwise it goes back.
+- **The light behind a player** moves with the music. On the power saver profile it stands still, unless the charger is plugged in.
+- **What is finished** stays for 20 seconds, or, once its island was opened, until four seconds after that is closed.
+  - **Downloads and copies**: Open (Run for programs) and Show in folder. The file can also be dragged from the island to where it should go, which copies it. A download shows up when it is finished, however quick it was.
+  - **Cargo**: Run opens the program in a terminal in the project's folder, and Show in folder is where it was built. For this bar itself it is Restart the bar.
+- **NVIDIA card**: how long it has been awake. Its island shows the load of the last minute, the memory in a piece for each GB and whose it is, power, heat and clock speed. A click on a program goes to its window, and the cross quits it.
+  - The dragon sleeps while there is nothing to do. The graph beside it is the load, with the newest second at the dot. When the card slows itself down, because of heat or its power limit, the line turns orange and the dragon stands in flames.
+  - Looking doesn't keep the card awake for long: when no program uses it, the bar stops asking after ten seconds.
+
 ## Dock
 
 The icon under the pointer lifts a little and shows its name.

@@ -10,8 +10,9 @@
 //! 6. Downloads & Transfers (`Zen`, `Dolphin/KIO`, `Steam`, `pacman`, strict D-Bus) — priority 45
 //! 7. Scriptable IPC Activities (`shoji-bar-4 msg activity ...`) — default priority 30
 //!
-//! 3–5 pills sit inline next to the tray depending on bar width
-//! (clamped so `clock_island` stays dead-center); extras collapse behind a `« +N` overflow pill.
+//! All pills are equally long and only open wider for news, except the one of what is captured. As
+//! many as fit sit beside the tray, with the clock staying in the middle; the rest is behind "+N".
+//! Several things of one kind are a stack of cards in one pill (`pill_stack`).
 
 use crate::ai_activities;
 use crate::brand_icons::{self, Glyph};
@@ -19,6 +20,7 @@ use crate::control_center::Page;
 use crate::liquid::{self, OVERFLOW};
 use crate::menu::{CrystalMenuStyle, crystal_item, crystal_menu_fn};
 use crate::now_playing;
+use crate::pill_stack::{self, Entry, Stack};
 use crate::panels::{LiveTarget, toggle_live_activity};
 use crate::placement::{AnchorPoint, BarPlacement, PanelSide};
 use crate::privacy;
@@ -31,13 +33,25 @@ use anti_webui::shell::{AudioStream, Notification};
 use anti_webui_md3e::icons::{self, Symbol};
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 const PILL_HEIGHT: f32 = ISLAND;
 const VERTICAL_PILL: f32 = 40.0;
-const PEEK_DURATION: Duration = Duration::from_millis(3800);
+/// How long a pill is along the bar, whatever is in it.
+const PILL_LENGTH: f32 = 60.0;
+/// The one of the screen, the camera and the microphone: the shortest pill with only one of them,
+/// and the longest with all three.
+const CAPTURE_LENGTHS: [f32; 3] = [38.0, PILL_LENGTH, 82.0];
+/// The boxes at the ends of a pill. Their middle is where the round end has its own.
+const SLOT: f32 = 20.0;
+const GAP: f32 = 6.0;
+/// Kept free beside the pills, for the text of one that opens.
+const PEEK_ROOM: f32 = 80.0;
+/// How much further down and how much narrower each card of a stack is than the one before it.
+const CARD_DROP: f32 = 1.5;
+const CARD_INSET: f32 = 4.0;
+const PEEK_DURATION: Duration = Duration::from_secs(4);
 const PEEK_MAX_WIDTH: f32 = 190.0;
 const STARTUP_PEEK_GRACE: Duration = Duration::from_millis(1500);
 const STREAM_CLAIM_GRACE: Duration = Duration::from_millis(1500);
@@ -136,6 +150,8 @@ struct Registry {
     stream_settle_owner: RefCell<Option<Owner>>,
     boot_at: Instant,
     peek_enabled: Cell<bool>,
+    /// The pills of each output's bar from one end to the other, also those that are islands now.
+    rows: RefCell<HashMap<String, Vec<LiveTarget>>>,
 }
 
 thread_local! {
@@ -174,6 +190,7 @@ fn reg() -> &'static Registry {
                 stream_settle_owner: RefCell::new(None),
                 boot_at: Instant::now(),
                 peek_enabled: Cell::new(true),
+                rows: RefCell::default(),
             }));
             r as &'static Registry
         });
@@ -193,6 +210,60 @@ pub fn install() {
         });
     });
     crate::browser_bridge::request_sync_media();
+    pill_stack::install(stacks);
+}
+
+/// What is behind the pills that can have several things in them.
+fn stacks() -> Vec<Stack> {
+    let mut all = ai_activities::stacks();
+    all.push(crate::transfers::stack());
+    all.push(crate::cargo_builds::stack());
+    all
+}
+
+/// The cards of a pill.
+fn cards_of(id: &str) -> Vec<Entry> {
+    let stack = match id {
+        crate::transfers::PILL => Some(crate::transfers::stack()),
+        crate::cargo_builds::ID => Some(crate::cargo_builds::stack()),
+        _ if id.starts_with("ai:") => ai_activities::stacks().into_iter().find(|(p, _)| p == id),
+        _ => None,
+    };
+    stack.map(|(_, entries)| entries).unwrap_or_default()
+}
+
+/// The card in front of a pill.
+fn front_of(id: &str) -> Option<String> {
+    match id {
+        crate::transfers::PILL => crate::transfers::pill_summary().map(|p| p.front),
+        crate::cargo_builds::ID => crate::cargo_builds::pill().map(|p| p.front),
+        _ => {
+            let slug = id.strip_prefix("ai:")?;
+            ai_activities::provider_pills()
+                .into_iter()
+                .find(|p| p.slug == slug)
+                .map(|p| p.front)
+        }
+    }
+}
+
+/// The island after the one of `from` in the bar of `output`, or before it if `step` is -1,
+/// starting over at the ends. `None` if there is no other.
+pub fn neighbor(output: &str, from: &LiveTarget, step: isize) -> Option<LiveTarget> {
+    beside(reg().rows.borrow().get(output)?, from, step).cloned()
+}
+
+fn beside<'a>(row: &'a [LiveTarget], from: &LiveTarget, step: isize) -> Option<&'a LiveTarget> {
+    let same = |t: &LiveTarget| match (t, from) {
+        // How many it stands for may have changed.
+        (LiveTarget::Overflow(_), LiveTarget::Overflow(_)) => true,
+        _ => t == from,
+    };
+    let n = row.len() as isize;
+    let at = row.iter().position(same);
+    // One the bar has no room for is behind the first.
+    let to = (at.unwrap_or(0) as isize + step).rem_euclid(n.max(1));
+    row.get(to as usize).filter(|t| !same(t))
 }
 
 /// Ensures an accent color remains vibrant and readable on the dark pills.
@@ -301,47 +372,9 @@ pub fn gpu_awake_since() -> Option<Instant> {
     r.gpu_since.get()
 }
 
-/// Inspects `/proc/<pid>/fd` symlinks for open `/dev/nvidia*` handles.
-/// Called strictly on demand inside the expanded RTX dropdown card when the dGPU is already active.
-pub fn nvidia_clients() -> Vec<(u32, String)> {
-    if !Path::new("/dev/nvidia0").exists() && !Path::new("/dev/nvidiactl").exists() {
-        return Vec::new();
-    }
-    let Ok(procs) = std::fs::read_dir("/proc") else {
-        return Vec::new();
-    };
-    let my_pid = std::process::id();
-    let mut out = Vec::new();
-    let mut seen = HashSet::new();
-
-    for entry in procs.flatten() {
-        let name = entry.file_name();
-        let Some(pid_str) = name.to_str() else {
-            continue;
-        };
-        let Ok(pid) = pid_str.parse::<u32>() else {
-            continue;
-        };
-        if pid == my_pid {
-            continue;
-        }
-        let Ok(fds) = std::fs::read_dir(entry.path().join("fd")) else {
-            continue;
-        };
-        let uses_nvidia = fds.flatten().any(|fd| {
-            std::fs::read_link(fd.path())
-                .map(|t| t.to_string_lossy().starts_with("/dev/nvidia"))
-                .unwrap_or(false)
-        });
-        if uses_nvidia && seen.insert(pid) {
-            let comm = std::fs::read_to_string(entry.path().join("comm"))
-                .map(|s| s.trim().to_owned())
-                .unwrap_or_else(|_| format!("PID {pid}"));
-            out.push((pid, comm));
-        }
-    }
-    out.sort_by(|a, b| a.1.to_lowercase().cmp(&b.1.to_lowercase()));
-    out
+/// Whether what shows is made up, for the previews.
+pub(crate) fn is_demo() -> bool {
+    reg().demo_gpu.get_untracked()
 }
 
 /// Session Hide management: hides only `(id, session_key)` so restarting the task reappears.
@@ -644,7 +677,7 @@ pub fn all_activities() -> Vec<ActivitySummary> {
             label: "RTX".into(),
             session_key: format!("gpu:{since_key}"),
             peek_token: format!("gpu:{since_key}"),
-            peek_text: Some("RTX 5060 active".into()),
+            peek_text: Some(format!("{} active", crate::gpu::name())),
         });
     }
 
@@ -987,30 +1020,17 @@ fn filter_visible(
         .collect()
 }
 
-/// Determines how many pills sit inline and how many overflow behind `« +N`.
-pub fn partition_for_bar<T>(items: &[T], max_inline: usize) -> (usize, usize) {
-    if items.len() <= max_inline {
-        (items.len(), 0)
-    } else {
-        (max_inline, items.len() - max_inline)
-    }
+/// How many pills there are places for in `room`.
+fn places_in(room: f32) -> usize {
+    (((room - PEEK_ROOM + GAP) / (PILL_LENGTH + GAP)) as usize).clamp(1, 6)
 }
 
-/// Computes the inline pill cap from the trailing bar space left beside `clock_island` and the
-/// fixed right islands (`tray`, `bell`, `status`), scaling from 0 up to 5 inline pills.
-pub fn max_inline_for_width(available_width: f32) -> usize {
-    if available_width >= 620.0 {
-        5
-    } else if available_width >= 490.0 {
-        4
-    } else if available_width >= 270.0 {
-        3
-    } else if available_width >= 180.0 {
-        2
-    } else if available_width >= 95.0 {
-        1
+/// How many of `n` pills show in so many places, and how many wait behind the "+N" in the first.
+fn split(n: usize, places: usize) -> (usize, usize) {
+    if n <= places {
+        (n, 0)
     } else {
-        0
+        (places - 1, n + 1 - places)
     }
 }
 
@@ -1038,7 +1058,21 @@ pub(crate) fn install_preview_demo() {
     r.demo_gpu.set(true);
 }
 
-/// The top-bar Live Activities cluster (overflow pill + 3–5 inline Deep Obsidian pills).
+/// Every pill there is, however many fit in a bar, for `preview pills`.
+pub(crate) fn all_pills(output: Output, at: BarPlacement) -> Div {
+    let visible = memo(visible_activities);
+    let ids = memo(move || visible.with(|v| v.iter().map(|a| a.id.clone()).collect::<Vec<_>>()));
+    let room = memo(|| PEEK_MAX_WIDTH);
+    let row = div().flex().gap(GAP).p(8.0_f32);
+    let row = if at.is_vertical() { row.flex_col() } else { row.flex_row() };
+    row.child(for_each(
+        move || ids.get(),
+        Clone::clone,
+        move |id| activity_pill(output.clone(), at, id, visible, room),
+    ))
+}
+
+/// The pills of the bar.
 pub fn bar_cluster(output: Output, at: BarPlacement, available_width: Memo<f32>) -> Div {
     let vertical = at.is_vertical();
     let visible = memo(visible_activities);
@@ -1057,41 +1091,40 @@ pub fn bar_cluster(output: Output, at: BarPlacement, available_width: Memo<f32>)
         }
     });
 
-    let max_inline = memo(move || {
+    let places = memo(move || {
         if vertical {
-            2
+            3
         } else {
-            max_inline_for_width(available_width.get())
+            places_in(available_width.get())
         }
     });
-
-    let inline_cap = memo(move || {
-        let len = visible.with(|v| v.len());
-        partition_for_bar(&vec![(); len], max_inline.get()).0
-    });
-
-    let overflow_count = memo(move || {
-        let len = visible.with(|v| v.len());
-        partition_for_bar(&vec![(); len], max_inline.get()).1
-    });
-
+    let shares = memo(move || split(visible.with(|v| v.len()), places.get()));
+    let inline_cap = memo(move || shares.get().0);
+    let overflow_count = memo(move || shares.get().1);
     let inline_ids = memo(move || {
-        let max = max_inline.get();
-        visible.with(|v| {
-            let (take, _) = partition_for_bar(v, max);
-            v.iter()
-                .take(take)
-                .map(|a| a.id.clone())
-                .collect::<Vec<_>>()
-        })
+        let take = inline_cap.get();
+        visible.with(|v| v.iter().take(take).map(|a| a.id.clone()).collect::<Vec<_>>())
+    });
+    let row_of = output.name.clone();
+    effect(move || {
+        let more = (overflow_count.get() > 0).then(|| LiveTarget::Overflow(inline_cap.get()));
+        let shown = inline_ids.get().into_iter().map(LiveTarget::Activity);
+        let row = more.into_iter().chain(shown).collect();
+        reg().rows.borrow_mut().insert(row_of.clone(), row);
     });
 
     let peek_max_w = memo(move || {
-        let vis_len = visible.with(|v| v.len());
-        let (inline_n, overflow_n) = partition_for_bar(&vec![(); vis_len], max_inline.get());
-        let overflow_reserve = if overflow_n > 0 { 54.0 } else { 0.0 };
-        let pills_reserve = inline_n as f32 * 76.0;
-        (available_width.get() - pills_reserve - overflow_reserve).clamp(72.0, PEEK_MAX_WIDTH)
+        let (inline, over) = shares.get();
+        let pills = inline + usize::from(over > 0);
+        let taken = pills as f32 * (PILL_LENGTH + GAP) - GAP;
+        // The one of what is captured may be longer than the others.
+        let more = length_of("privacy").get() - PILL_LENGTH;
+        let more = if inline_ids.with(|l| l.iter().any(|id| id == "privacy")) {
+            more.max(0.0)
+        } else {
+            0.0
+        };
+        (available_width.get() - taken - more).clamp(40.0, PEEK_MAX_WIDTH)
     });
 
     // All the room there is, with the pills at its end. A box around only them would itself move
@@ -1100,7 +1133,7 @@ pub fn bar_cluster(output: Output, at: BarPlacement, available_width: Memo<f32>)
         .flex()
         .items_center()
         .justify_end()
-        .gap(6.0_f32)
+        .gap(GAP)
         .flex_1();
     cluster = if vertical {
         cluster.flex_col().min_h(0.0)
@@ -1137,34 +1170,181 @@ pub fn bar_cluster(output: Output, at: BarPlacement, available_width: Memo<f32>)
     )
 }
 
+/// How a pill's cards move: the one in front comes forward and fades, the one behind it takes its
+/// place, and a new one is seen at the back.
+#[derive(Clone)]
+struct Cards {
+    /// How many are seen behind the front one.
+    behind: Memo<usize>,
+    /// 0 to 1 as the second becomes the first, as the first goes, and as the last appears.
+    come: Animated<f32>,
+    go: Animated<f32>,
+    back: Animated<f32>,
+    /// The one that goes, and what tells it from the one before.
+    leaving: Signal<Option<(u64, String)>>,
+}
+
+impl Cards {
+    /// Follows which card of `pill` is in front.
+    fn of(pill: String) -> Self {
+        let id = pill.clone();
+        let cards = memo(move || cards_of(&id));
+        let front = memo(move || front_of(&pill));
+        let this = Self {
+            behind: memo(move || cards.with(|c| c.len().saturating_sub(1).min(2))),
+            come: animated(1.0),
+            go: animated(1.0),
+            back: animated(1.0),
+            leaving: signal(None),
+        };
+        let (last, turns) = (RefCell::new(None::<String>), Cell::new(0u64));
+        let it = this.clone();
+        effect(move || {
+            let now = front.get();
+            let before = last.replace(now.clone());
+            let (Some(before), Some(now)) = (before, now) else {
+                return;
+            };
+            if before == now {
+                return;
+            }
+            // One that is over has nothing left to show.
+            let there = untrack(|| cards.with(|c| c.iter().any(|e| e.id == before)));
+            let turn = turns.get() + 1;
+            turns.set(turn);
+            it.come.set(0.0);
+            it.come.to(1.0, Transition::ms(200).ease_out());
+            it.back.set(0.0);
+            it.back.to(1.0, Transition::ms(90).ease_out());
+            if there {
+                it.go.set(0.0);
+                it.leaving.set(Some((turn, before)));
+                it.go.to(1.0, Transition::ms(160).ease_out());
+                let leaving = it.leaving;
+                set_timeout(Duration::from_millis(180), move || {
+                    if leaving.is_alive()
+                        && leaving.with_untracked(|l| l.as_ref().is_some_and(|l| l.0 == turn))
+                    {
+                        leaving.set(None);
+                    }
+                });
+            }
+        });
+        this
+    }
+
+    /// The edge of the card behind the front one, or of the one behind that.
+    fn edge(&self, i: usize, radius: f32) -> Div {
+        let Self {
+            behind, come, back, ..
+        } = self.clone();
+        div()
+            .absolute()
+            .top(0.0_f32)
+            .bottom(0.0_f32)
+            .rounded(radius)
+            .pointer_events_none()
+            .dyn_style(move |s| {
+                let n = behind.get();
+                if i > n {
+                    return s.opacity(0.0_f32);
+                }
+                // It comes from the place behind its own.
+                let at = i as f32 + 1.0 - come.get();
+                let s = s
+                    .left(CARD_INSET * at)
+                    .right(CARD_INSET * at)
+                    .translate_y(CARD_DROP * at)
+                    // The same glass as the pill's, with a rim that tells them apart.
+                    .bg(rgb(if i == 1 { 0x1c222d } else { 0x151a23 }))
+                    .shadows(vec![BoxShadow {
+                        spread: 1.0,
+                        color: Color::WHITE.with_alpha(if i == 1 { 0.20 } else { 0.13 }),
+                        inset: true,
+                        ..Default::default()
+                    }]);
+                if i == n { s.opacity(back.get()) } else { s }
+            })
+    }
+}
+
 /// How all pills look. One whose drop is still on its way back has its place but doesn't show.
-fn pill_look(output: &Output, at: BarPlacement, id: &str, here: NodeRef, pill: Div) -> Div {
+fn pill_look(
+    output: &Output,
+    at: BarPlacement,
+    id: &str,
+    here: NodeRef,
+    pill: Div,
+    cards: Option<Cards>,
+) -> Div {
     liquid::register_pill(output, at, id, here);
+    let vertical = at.is_vertical();
     let (name, id) = (output.name.clone(), id.to_owned());
     let landing = memo({
         let (name, id) = (name.clone(), id.clone());
         move || liquid::is_landing(&name, &id)
     });
-    let away = memo(move || liquid::is_away(&name, &id));
+    let away = memo({
+        let id = id.clone();
+        move || liquid::is_away(&name, &id)
+    });
     let gone = memo(move || away.get() || landing.get());
-    let pill = pill.node_ref(here).dyn_style(|s| {
+    let glass = |s: Style| {
         s.bg(live_pill_bg())
             .shadows(live_pill_shadows())
             .text_color(live_fg())
-    });
+    };
+    let pill = pressable(pill.node_ref(here).dyn_style(glass), |_| live_fg());
+    let shown = match cards {
+        None => div().child(pill),
+        Some(cards) => {
+            let (come, go, leaving) = (cards.come, cards.go, cards.leaving);
+            div()
+                .relative()
+                .child(cards.edge(2, round(vertical)))
+                .child(cards.edge(1, round(vertical)))
+                .child(div().child(pill).dyn_style(move |s| {
+                    let left = 1.0 - come.get();
+                    if left < 0.001 {
+                        return s;
+                    }
+                    s.translate_y((CARD_DROP + 0.8) * left)
+                        .scale(1.0 - 0.055 * left)
+                }))
+                .child(for_each(
+                    move || leaving.get().into_iter().collect::<Vec<_>>(),
+                    Clone::clone,
+                    move |(_, card)| {
+                        div()
+                            .absolute()
+                            .inset(0.0)
+                            .rounded(round(vertical))
+                            .pointer_events_none()
+                            .child(face_of(&id, vertical, Some(card)))
+                            .dyn_style(glass)
+                            .dyn_style(move |s| {
+                                let k = go.get();
+                                s.opacity(1.0 - k).scale(1.0 + 0.05 * k)
+                            })
+                    },
+                ))
+        }
+    };
     div()
         .flex_none()
         // Hidden in here and not on the outer box: how the list fades its rows out goes over what
         // the outer one says, and a pill on its way out would show, sliding away.
-        .child(
-            div()
-                .child(pressable(pill, |_| live_fg()))
-                .dyn_style(move |s| if gone.get() { s.opacity(0.0_f32) } else { s }),
-        )
+        .child(shown.dyn_style(move |s| if gone.get() { s.opacity(0.0_f32) } else { s }))
         .dyn_style(move |s| {
             // On its way out of the list, but its drop has taken its place already.
             if away.get() { s.absolute() } else { s }
         })
+}
+
+/// The radius of a pill's ends.
+pub(crate) fn round(vertical: bool) -> f32 {
+    let thick = if vertical { VERTICAL_PILL } else { PILL_HEIGHT };
+    thick / 2.0
 }
 
 /// What a pill shows, for the drop that comes from it or goes back to it.
@@ -1172,10 +1352,118 @@ pub fn face(id: &str, vertical: bool) -> Div {
     if id == OVERFLOW {
         return div();
     }
-    let id = id.to_owned();
-    let of = id.clone();
+    face_of(id, vertical, None)
+}
+
+/// What a pill shows with `card` in front, or with the one that is.
+fn face_of(id: &str, vertical: bool, card: Option<String>) -> Div {
+    let of = id.to_owned();
     let summary = memo(move || visible_activities().into_iter().find(|a| a.id == of));
-    compact_body(id, vertical, summary)
+    compact_body(id.to_owned(), vertical, summary, card)
+}
+
+/// Something at each end of a pill, as far from it as from the long sides.
+pub(crate) fn ends(vertical: bool, first: Div, last: Div) -> Div {
+    let slot = || {
+        div()
+            .absolute()
+            .flex()
+            .items_center()
+            .justify_center()
+            .pointer_events_none()
+    };
+    let (first, last) = (slot().child(first), slot().child(last));
+    let to_edge = round(vertical) - SLOT / 2.0;
+    let (first, last) = if vertical {
+        let wide = |d: Div| d.left(0.0_f32).right(0.0_f32).h(SLOT);
+        (wide(first).top(to_edge), wide(last).bottom(to_edge))
+    } else {
+        let high = |d: Div| d.top(0.0_f32).bottom(0.0_f32);
+        (
+            high(first).left(to_edge).w(SLOT),
+            // What is wider than the slot grows inwards.
+            high(last).right(to_edge).min_w(SLOT).px(2.0_f32),
+        )
+    };
+    div().size_full().relative().child(first).child(last)
+}
+
+/// What is in the middle of a pill that has only that.
+fn middle(inside: impl IntoView) -> Div {
+    div()
+        .size_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(inside)
+}
+
+/// The most characters of a value, which are as small as that needs.
+const VALUE_CHARS: usize = 5;
+
+fn cut_value(says: &str) -> String {
+    let says = says.trim();
+    if says.chars().count() <= VALUE_CHARS {
+        return says.to_owned();
+    }
+    let head: String = says.chars().take(VALUE_CHARS - 1).collect();
+    format!("{}…", head.trim_end())
+}
+
+fn value_size(chars: usize, vertical: bool) -> f32 {
+    let size = match chars {
+        0..=2 => 12.5,
+        3 => 12.0,
+        4 => 11.0,
+        _ => 10.0,
+    };
+    if vertical { size - 0.5 } else { size }
+}
+
+/// The value at the end of a pill, small enough to fit.
+pub(crate) fn value(vertical: bool, f: impl Fn() -> String + 'static) -> Div {
+    let says = memo(move || cut_value(&f()));
+    let size = memo(move || value_size(says.with(|s| s.chars().count()), vertical));
+    div().flex_none().child(dyn_view(move || {
+        let style = TextStyle {
+            size: size.get(),
+            ..BAR_TEXT
+        };
+        txt(style, move || says.get())
+    }))
+}
+
+/// How long something has been going on, short enough for a pill: "<1m", "42m", "1h04", "3d".
+fn short_time(d: Duration) -> String {
+    let m = d.as_secs() / 60;
+    match m {
+        0 => "<1m".into(),
+        1..=59 => format!("{m}m"),
+        60..=599 => format!("{}h{:02}", m / 60, m % 60),
+        600..=2879 => format!("{}h", m / 60),
+        _ => format!("{}d", m / 1440),
+    }
+}
+
+/// [`value`] of the time since `since`.
+fn time_value(vertical: bool, since: impl Fn() -> Option<Instant> + 'static) -> Div {
+    let tick = every(Duration::from_secs(20));
+    value(vertical, move || {
+        tick.get();
+        since().map(|t| short_time(t.elapsed())).unwrap_or_default()
+    })
+}
+
+/// How long a pill is that shows this.
+fn length_of(id: &str) -> Memo<f32> {
+    let capture = id == "privacy";
+    memo(move || {
+        if !capture {
+            return PILL_LENGTH;
+        }
+        let n = privacy::state().with(|s| privacy::active_kind_states(&s.entries).len());
+        CAPTURE_LENGTHS[n.clamp(1, 3) - 1]
+    })
 }
 
 fn overflow_pill(
@@ -1201,14 +1489,13 @@ fn overflow_pill(
             );
         });
     let pill = if at.is_vertical() {
-        pill.w(VERTICAL_PILL)
-            .py(7.0_f32)
-            .rounded(VERTICAL_PILL / 2.0)
+        pill.w(VERTICAL_PILL).h(PILL_LENGTH)
     } else {
-        pill.h(PILL_HEIGHT).px(10.0_f32).rounded(PILL_HEIGHT / 2.0)
-    };
+        pill.h(PILL_HEIGHT).w(PILL_LENGTH)
+    }
+    .rounded(round(at.is_vertical()));
     let pill = pill.child(txt(BAR_TEXT, move || format!("+{}", count.get())));
-    pill_look(&output, at, OVERFLOW, here, pill)
+    pill_look(&output, at, OVERFLOW, here, pill, None)
 }
 
 /// Opens an island, or closes it, from the pill `here`.
@@ -1343,7 +1630,8 @@ fn activity_pill(
             let can_peek = reg().peek_enabled.get();
             // Back from being an island: it is not new.
             let back = prev.is_none() && untrack(|| liquid::is_landing(&name_peek, &id_peek));
-            if !can_peek || back {
+            // Someone looks at it who only goes through the cards.
+            if !can_peek || back || pill_stack::just_turned(&id_peek) {
                 return;
             }
             let is_new_after_boot = prev.is_none() && reg().boot_at.elapsed() >= STARTUP_PEEK_GRACE;
@@ -1571,28 +1859,37 @@ fn activity_pill(
         }
     };
 
-    let body = div()
-        .relative()
-        .flex_none()
+    let base = length_of(&id);
+    // Only what is captured has a length that changes, as something is added.
+    let length = follow(move || base.get(), emphasized(240));
+    // What has a middle stays in it while the pill opens beside it.
+    let has_middle = id == "privacy" || id == crate::cargo_builds::ID;
+    let shows = div()
+        .absolute()
+        .top(0.0_f32)
+        .left(0.0_f32)
+        .child(compact_body(id.clone(), vertical, summary, None))
+        .dyn_style(move |s| {
+            let s = s.opacity(1.0 - vol_fade.get().clamp(0.0, 1.0));
+            if vertical {
+                s.w(VERTICAL_PILL).h(length.get())
+            } else if has_middle {
+                s.w(length.get()).h(PILL_HEIGHT)
+            } else {
+                s.right(0.0_f32).h(PILL_HEIGHT)
+            }
+        });
+    let volume = div()
+        .absolute()
+        .inset(0.0)
+        .flex()
+        .items_center()
+        .justify_center()
+        .pointer_events_none()
+        .dyn_style(move |s| s.opacity(vol_fade.get().clamp(0.0, 1.0)))
         .child(
-            div()
-                .flex_none()
-                .child(compact_body(id.clone(), vertical, summary))
-                .dyn_style(move |s| s.opacity(1.0 - vol_fade.get().clamp(0.0, 1.0))),
-        )
-        .child(
-            div()
-                .absolute()
-                .inset(0.0)
-                .flex()
-                .items_center()
-                .justify_center()
-                .pointer_events_none()
-                .dyn_style(move |s| s.opacity(vol_fade.get().clamp(0.0, 1.0)))
-                .child(
-                    txt(BAR_TEXT, move || vol_number.get().to_string())
-                        .dyn_style(|s| s.text_color(live_fg())),
-                ),
+            txt(BAR_TEXT, move || vol_number.get().to_string())
+                .dyn_style(|s| s.text_color(live_fg())),
         );
 
     let peek_slot = if vertical {
@@ -1601,13 +1898,16 @@ fn activity_pill(
         // Measure the label inside an unconstrained `.absolute().left(0)` box so Taffy reports its
         // true intrinsic text width even while the outer `peek_slot` is collapsed at `w = 0.0`.
         div()
-            .relative()
+            .absolute()
+            .top(0.0_f32)
             .h(PILL_HEIGHT)
             .overflow_hidden()
-            .flex_none()
+            .pointer_events_none()
             .dyn_style(move |s| {
                 let w = peek_w.get().max(0.0);
-                s.w(w).opacity((w / 24.0).clamp(0.0, 1.0))
+                // After the icon, with the value still at the end.
+                let from = if has_middle { length.get() - 9.0 } else { 25.0 };
+                s.left(from).w(w).opacity((w / 24.0).clamp(0.0, 1.0))
             })
             .child(
                 div()
@@ -1618,8 +1918,8 @@ fn activity_pill(
                     .flex()
                     .flex_row()
                     .items_center()
-                    .pl(6.0_f32)
-                    .pr(2.0_f32)
+                    .pl(5.0_f32)
+                    .pr(5.0_f32)
                     .dyn_style(move |s| s.max_w(peek_max_w.get()))
                     .overflow_hidden()
                     .child(
@@ -1643,10 +1943,9 @@ fn activity_pill(
     let vol_target_scroll = vol_target.clone();
     let scroll_acc_scroll = scroll_acc.clone();
     let pill = div()
-        .flex()
-        .items_center()
-        .justify_center()
+        .relative()
         .flex_none()
+        .rounded(round(vertical))
         .cursor(CursorIcon::Pointer)
         .on_scroll(move |e| {
             let unit = if matches!(e.source, ScrollSource::Wheel) {
@@ -1736,12 +2035,12 @@ fn activity_pill(
                 if let Some(st) = audio().streams().into_iter().find(|st| st.id == stream_id) {
                     drop(st.set_muted(!st.muted));
                 }
-            } else if let Some(slug) = id_aux.strip_prefix("ai:") {
-                ai_activities::focus_provider(slug);
-            } else if id_aux == "privacy"
-                && let Some(src) = audio().default_source()
-            {
-                drop(src.set_muted(!src.muted));
+            } else if id_aux == "privacy" {
+                if let Some(src) = audio().default_source() {
+                    drop(src.set_muted(!src.muted));
+                }
+            } else if let Some(front) = untrack(|| front_of(&id_aux)) {
+                pill_stack::turn(&id_aux, &untrack(|| cards_of(&id_aux)), &front);
             }
         })
         .on_pointer_down(move |e| {
@@ -1750,26 +2049,21 @@ fn activity_pill(
             }
         });
 
-    let pill = if vertical {
-        pill.flex_col()
-            .w(VERTICAL_PILL)
-            .h(Length::Auto)
-            .py(7.0_f32)
-            .gap(4.0_f32)
-            .rounded(VERTICAL_PILL / 2.0)
-            .child(body)
-            .child(ctx_menu)
-    } else {
-        pill.flex_row()
-            .h(PILL_HEIGHT)
-            .px(9.0_f32)
-            .rounded(PILL_HEIGHT / 2.0)
-            .child(body)
-            .child(peek_slot)
-            .child(ctx_menu)
-    };
+    let pill = pill
+        .child(shows)
+        .child(volume)
+        .child(peek_slot)
+        .child(ctx_menu)
+        .dyn_style(move |s| {
+            if vertical {
+                s.w(VERTICAL_PILL).h(length.get())
+            } else {
+                s.h(PILL_HEIGHT).w(length.get() + peek_w.get().max(0.0))
+            }
+        });
 
-    pill_look(&output, at, &id, here, pill)
+    let cards = Cards::of(id.clone());
+    pill_look(&output, at, &id, here, pill, Some(cards))
 }
 
 /// `node` comes and goes softly while it `asks` for an answer.
@@ -1789,18 +2083,13 @@ fn mark(glyph: Glyph, size: f32, color: impl Fn() -> Color + 'static) -> Div {
     glyph.view(size).dyn_style(move |s| s.text_color(color()))
 }
 
-fn compact_body(id: String, vertical: bool, summary: Memo<Option<ActivitySummary>>) -> Div {
-    let mut row = div().flex().items_center().justify_center().flex_none();
-    row = if vertical {
-        row.flex_col().gap(3.0_f32)
-    } else {
-        row.flex_row().gap(6.0_f32)
-    };
-    let style = if vertical {
-        TextStyle::LABEL_SMALL
-    } else {
-        BAR_TEXT
-    };
+/// What is in a pill, which it fills. Of a stack it is `card`, or else the one in front.
+fn compact_body(
+    id: String,
+    vertical: bool,
+    summary: Memo<Option<ActivitySummary>>,
+    card: Option<String>,
+) -> Div {
     let accent = move || {
         summary
             .with(|s| s.as_ref().map(|a| a.accent))
@@ -1820,9 +2109,11 @@ fn compact_body(id: String, vertical: bool, summary: Memo<Option<ActivitySummary
             current.with(|p| p.as_ref().and_then(crate::media_panel::art_query_for))
         }));
         let colors = crate::aura::cover_colors(art, accent);
-        return row
-            .child(crate::media_panel::cover(art, 20.0, 10.0))
-            .child(equalizer(playing, move || colors.with(|c| c.accent)));
+        return ends(
+            vertical,
+            crate::media_panel::cover(art, SLOT, SLOT / 2.0),
+            equalizer(playing, move || colors.with(|c| c.accent)),
+        );
     }
 
     if let Some(stream_id) = parse_media_stream_id(&id) {
@@ -1838,56 +2129,72 @@ fn compact_body(id: String, vertical: bool, summary: Memo<Option<ActivitySummary
             })
         }));
         let colors = crate::aura::cover_colors(art, accent);
-        return row
-            .child(crate::media_panel::cover(art, 20.0, 10.0))
-            .child(equalizer(playing, move || {
+        return ends(
+            vertical,
+            crate::media_panel::cover(art, SLOT, SLOT / 2.0),
+            equalizer(playing, move || {
                 if muted.get() {
                     rgb(LIVE_FAIL)
                 } else {
                     colors.with(|c| c.accent)
                 }
-            }));
+            }),
+        );
     }
 
     if let Some(slug) = id.strip_prefix("ai:") {
         let slug = slug.to_owned();
         let glyph = ai_activities::AiProvider::from_slug(&slug).glyph();
-        let info = memo(move || {
-            ai_activities::provider_pills()
+        let info = memo(move || match &card {
+            Some(card) => ai_activities::pill_with(&slug, card),
+            None => ai_activities::provider_pills()
                 .into_iter()
-                .find(|p| p.slug == slug)
+                .find(|p| p.slug == slug),
         });
-        let asks = memo(move || info.with(|p| p.as_ref().is_some_and(|p| p.needs_input)));
-        let done = memo(move || info.with(|p| p.as_ref().is_some_and(|p| p.all_done)));
+        #[derive(Clone, PartialEq)]
+        enum Says {
+            Asks,
+            Done,
+            Steps,
+            Time,
+        }
         let says = memo(move || {
-            info.with(|p| {
-                p.as_ref()
-                    .filter(|p| !p.all_done)
-                    .map(|p| p.compact_text.clone())
-                    .unwrap_or_default()
+            info.with(|p| match p {
+                Some(p) if p.asks => Says::Asks,
+                Some(p) if p.done => Says::Done,
+                Some(p) if p.steps.is_some() => Says::Steps,
+                _ => Says::Time,
             })
         });
-        return row
-            .child(breathing(mark(glyph, 16.0, accent), move || asks.get()))
-            .child(show(
-                move || says.with(|s| !s.is_empty()),
-                move || txt(style, move || says.get()).dyn_style(move |s| s.text_color(accent())),
-            ))
-            .child(show(
-                move || done.get(),
-                move || mark(brand_icons::CHECK, 13.0, accent),
-            ));
+        let last = dyn_view(move || match says.get() {
+            Says::Asks => value(vertical, || "?".into()),
+            Says::Done => mark(brand_icons::CHECK, 14.0, accent),
+            Says::Steps => value(vertical, move || {
+                info.with(|p| p.as_ref().and_then(|p| p.steps.clone()))
+                    .unwrap_or_default()
+            }),
+            Says::Time => time_value(vertical, move || info.with(|p| p.as_ref().map(|p| p.since))),
+        });
+        return ends(
+            vertical,
+            breathing(mark(glyph, 16.0, accent), move || {
+                says.with(|s| *s == Says::Asks)
+            }),
+            div()
+                .child(last)
+                .dyn_style(move |s| s.text_color(accent())),
+        );
     }
 
     if id == crate::cargo_builds::ID {
-        return crate::cargo_builds::compact(style, row);
+        return crate::cargo_builds::compact(vertical, card);
     }
 
     if id == "privacy" {
         let state = privacy::state();
         let kinds = memo(move || state.with(|s| privacy::active_kind_states(&s.entries)));
-        return row.child(dyn_view(move || {
-            let icons_row = div().flex().items_center().flex_none().gap(6.0_f32);
+        return middle(dyn_view(move || {
+            let icons_row = div().flex().items_center().flex_none().gap(7.0_f32);
             let mut icons_row = if vertical {
                 icons_row.flex_col()
             } else {
@@ -1907,30 +2214,35 @@ fn compact_body(id: String, vertical: bool, summary: Memo<Option<ActivitySummary
         }));
     }
 
-    if id == "transfers" {
-        let ts = memo(crate::transfers::pill_summary);
+    if id == crate::transfers::PILL {
+        let ts = memo(move || match &card {
+            Some(card) => crate::transfers::pill_with(Some(card)),
+            None => crate::transfers::pill_summary(),
+        });
         let eats = memo(move || ts.with(|t| t.as_ref().is_some_and(|t| t.pacman.is_some())));
         let glyph = memo(move || {
             ts.with(|t| t.as_ref().map(|t| t.glyph))
                 .unwrap_or(brand_icons::ARROW_DOWN)
         });
-        return row
-            .child(dyn_view(move || {
+        return ends(
+            vertical,
+            div().child(dyn_view(move || {
                 if eats.get() {
                     crate::live_graphs::pacman(true, move || {
                         ts.with(|t| t.as_ref().and_then(|t| t.pacman))
                     })
                 } else {
-                    mark(glyph.get(), 14.0, move || {
+                    mark(glyph.get(), 15.0, move || {
                         ts.with(|t| t.as_ref().map(|t| t.accent))
                             .unwrap_or(rgb(LIVE_BLUE))
                     })
                 }
-            }))
-            .child(txt(style, move || {
+            })),
+            value(vertical, move || {
                 ts.with(|t| t.as_ref().map(|t| t.compact_text.clone()))
                     .unwrap_or_default()
-            }));
+            }),
+        );
     }
 
     if let Some(ipc_id) = id.strip_prefix("ipc:") {
@@ -1941,28 +2253,33 @@ fn compact_body(id: String, vertical: bool, summary: Memo<Option<ActivitySummary
                 .with(|l| l.iter().find(|a| a.id == ipc_id).cloned())
         });
         let icon = memo(move || activity.with(|a| a.as_ref().and_then(|a| a.icon.clone())));
-        return row
-            .child(dyn_view(move || {
-                sized_icon_tinted(resolve_icon(icon.get().as_deref()), 14.0, accent)
-            }))
-            .child(txt(style, move || {
+        return ends(
+            vertical,
+            div().child(dyn_view(move || {
+                sized_icon_tinted(resolve_icon(icon.get().as_deref()), 15.0, accent)
+            })),
+            value(vertical, move || {
                 activity.with(|a| {
                     let Some(a) = a else {
                         return String::new();
                     };
                     if !a.trailing.is_empty() {
-                        a.trailing.chars().take(10).collect()
+                        a.trailing.clone()
                     } else if let Some(p) = a.progress {
                         format!("{p}%")
                     } else {
-                        a.title.chars().take(8).collect()
+                        a.title.clone()
                     }
                 })
-            }));
+            }),
+        );
     }
 
-    row.child(mark(brand_icons::CHIP, 15.0, || rgb(0x8fd63f)))
-        .child(static_txt(style, "RTX"))
+    ends(
+        vertical,
+        mark(brand_icons::NVIDIA, 17.0, || rgb(0x8fd63f)),
+        time_value(vertical, gpu_awake_since),
+    )
 }
 
 /// Four bars that follow the music that really plays.
@@ -2043,19 +2360,41 @@ mod tests {
     }
 
     #[test]
-    fn partitions_and_scales_inline_cap_with_width() {
-        assert_eq!(partition_for_bar(&[1, 2], 3), (2, 0));
-        assert_eq!(partition_for_bar(&[1, 2, 3], 3), (3, 0));
-        assert_eq!(partition_for_bar(&[1, 2, 3, 4], 3), (3, 1));
-        assert_eq!(partition_for_bar(&[1, 2, 3, 4, 5], 3), (3, 2));
-        assert_eq!(max_inline_for_width(1050.0), 5);
-        assert_eq!(max_inline_for_width(620.0), 5);
-        assert_eq!(max_inline_for_width(520.0), 4);
-        assert_eq!(max_inline_for_width(380.0), 3);
-        assert_eq!(max_inline_for_width(270.0), 3);
-        assert_eq!(max_inline_for_width(220.0), 2);
-        assert_eq!(max_inline_for_width(120.0), 1);
-        assert_eq!(max_inline_for_width(60.0), 0);
+    fn as_many_pills_as_fit_and_the_rest_behind_one() {
+        assert_eq!(split(2, 3), (2, 0));
+        assert_eq!(split(3, 3), (3, 0));
+        // Never one pill that stands for a single other one.
+        assert_eq!(split(4, 3), (2, 2));
+        assert_eq!(split(5, 1), (0, 5));
+        assert_eq!(places_in(1050.0), 6);
+        assert_eq!(places_in(393.0), 4);
+        assert_eq!(places_in(60.0), 1);
+        for room in (160..900).map(|w| w as f32) {
+            let taken = places_in(room) as f32 * (PILL_LENGTH + GAP) - GAP;
+            assert!(taken + PEEK_ROOM - GAP <= room + 0.01, "no room to open at {room}");
+        }
+    }
+
+    #[test]
+    fn values_are_cut_to_what_fits() {
+        assert_eq!(cut_value("12/40"), "12/40");
+        assert_eq!(cut_value(" 68% "), "68%");
+        assert_eq!(cut_value("ShojiWM release"), "Shoj…");
+        assert!(value_size(3, false) > value_size(5, false));
+        let of = |m: u64| short_time(Duration::from_secs(m * 60));
+        let all = [of(0), of(42), of(64), of(599), of(600), of(4320)];
+        assert_eq!(all, ["<1m", "42m", "1h04", "9h59", "10h", "3d"]);
+    }
+
+    #[test]
+    fn islands_follow_each_other_in_a_ring() {
+        let a = |id: &str| LiveTarget::Activity(id.into());
+        let row = [LiveTarget::Overflow(2), a("gpu"), a("transfers")];
+        assert_eq!(beside(&row, &a("gpu"), 1), Some(&a("transfers")));
+        assert_eq!(beside(&row, &a("transfers"), 1), Some(&row[0]));
+        assert_eq!(beside(&row, &LiveTarget::Overflow(3), -1), Some(&a("transfers")));
+        assert_eq!(beside(&row[1..2], &a("gpu"), 1), None);
+        assert_eq!(beside(&[], &a("gpu"), 1), None);
     }
 
     #[test]

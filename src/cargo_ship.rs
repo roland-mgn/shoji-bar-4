@@ -35,6 +35,7 @@ struct ShipParams {
     sink: f32,
     splash: f32,
     small: f32,
+    id: f32,
 }
 
 static SHIP: Shader<ShipParams> =
@@ -236,8 +237,9 @@ pub fn cargo_ship(
     );
     let ratio = follow(move || of.with(|l| l.ratio), Spring::from_ratio(30.0, 1.0));
     let motion = RefCell::new(Motion::default());
+    let id = crate::ui::shader_id();
     let view = if small {
-        div().w(25.0).h(17.0)
+        div().w(32.0).h(21.0)
     } else {
         div().w_full().h(72.0)
     };
@@ -296,6 +298,7 @@ pub fn cargo_ship(
                 0.0
             },
             small: small as u8 as f32,
+            id,
         })
     })
 }

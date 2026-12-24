@@ -58,7 +58,10 @@ static AURA: Shader<AuraParams> = Shader::new(
 #[derive(ShaderParams, Clone, Copy)]
 struct GlowParams {
     colors: [[f32; 4]; 4],
+    at: [f32; 2],
+    reach: [f32; 2],
     strength: f32,
+    across: f32,
 }
 
 static GLOW: Shader<GlowParams> = Shader::new("live-glow", include_str!("shaders/glow.wgsl"));
@@ -74,16 +77,34 @@ fn channels(c: Color) -> [f32; 4] {
 
 /// A still, faint light in a corner of the glass.
 pub fn glow(colors: [Color; 4]) -> Div {
+    still(GlowParams {
+        colors: colors.map(channels),
+        at: [0.0, 0.0],
+        // Wider than tall.
+        reach: [250.0, 167.0],
+        strength: 0.26,
+        across: 0.0,
+    })
+}
+
+/// The light that falls into a pill at its left end, from a bit up. Where it comes from is outside
+/// of the pill, so no brightest spot is seen in it.
+pub fn pill_glow(colors: [Color; 4]) -> Div {
+    still(GlowParams {
+        colors: colors.map(channels),
+        at: [-16.0, 3.0],
+        reach: [70.0, 58.0],
+        strength: 0.88,
+        across: 44.0,
+    })
+}
+
+fn still(params: GlowParams) -> Div {
     div()
         .absolute()
         .inset(0.0)
         .pointer_events_none()
-        .fill(move || {
-            GLOW.params(GlowParams {
-                colors: colors.map(channels),
-                strength: 0.26,
-            })
-        })
+        .fill(move || GLOW.params(params))
 }
 
 /// What the player takes from a cover.
@@ -310,10 +331,17 @@ impl Beat {
     }
 }
 
+/// Whether the glows stand still to save power: a charger that is plugged in is there to be used.
+fn saves_power(profile: &str, on_battery: bool) -> bool {
+    profile == "power-saver" && on_battery
+}
+
 /// The glows, filling what they are put in. They move only while `playing` and a moment longer, and
-/// not on the power-saver profile. `among_rows` has them fade out above and below.
+/// not on the power-saver profile without the charger. `among_rows` has them fade out above and
+/// below.
 pub fn clouds(colors: Memo<CoverColors>, playing: Memo<bool>, among_rows: bool) -> Div {
     let profiles = power_profiles();
+    let power = battery();
     let settling = signal(false);
     effect(move || {
         if playing.get() {
@@ -324,7 +352,7 @@ pub fn clouds(colors: Memo<CoverColors>, playing: Memo<bool>, among_rows: bool) 
         }
     });
     let tick = crate::ui::clock_at(LOOK.fps, move || {
-        (playing.get() || settling.get()) && profiles.active() != "power-saver"
+        (playing.get() || settling.get()) && !saves_power(&profiles.active(), power.on_battery())
     });
     let bands = crate::spectrum::bands();
     let sound = audio();
@@ -413,6 +441,13 @@ pub fn clouds(colors: Memo<CoverColors>, playing: Memo<bool>, among_rows: bool) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_light_stands_still_only_to_save_the_battery() {
+        assert!(saves_power("power-saver", true));
+        assert!(!saves_power("power-saver", false));
+        assert!(!saves_power("balanced", true) && !saves_power("", false));
+    }
 
     #[test]
     fn the_shader_compiles() {

@@ -440,6 +440,10 @@ pub fn popups(server: NotificationServer, region: Signal<InputRegion>) -> Div {
         .p(14.0_f32)
         .select_none()
         .on_resized(move |w, h| {
+            // The last one can still be on its way out when the layer it was on is gone.
+            if !region.is_alive() {
+                return;
+            }
             region.set(if h > 28.5 {
                 InputRegion::Rects(vec![RectI::new(0, 0, w.ceil() as i32, h.ceil() as i32)])
             } else {

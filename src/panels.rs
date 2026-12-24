@@ -202,10 +202,27 @@ pub fn open_live_activity(output_name: &str, target: LiveTarget, anchor: Option<
         anchor,
         live_target: Some(target),
     }));
+    carrying().set_if_changed(false);
 }
 
 pub fn close() {
     state().set(None);
+    // The drag may have gone with what it was from, which then says nothing any more.
+    carrying().set_if_changed(false);
+}
+
+/// Whether a file is being dragged out of an island, which needs the way to other programs free.
+pub fn carrying() -> Signal<bool> {
+    thread_local! {
+        static CARRYING: Cell<Option<Signal<bool>>> = const { Cell::new(None) };
+    }
+    CARRYING.with(|c| {
+        c.get().unwrap_or_else(|| {
+            let (s, _) = create_root(|| signal(false));
+            c.set(Some(s));
+            s
+        })
+    })
 }
 
 /// Whether anything is open, and where.

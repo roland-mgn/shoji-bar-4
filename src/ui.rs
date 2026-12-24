@@ -236,6 +236,29 @@ pub fn rolling_text(
     ))
 }
 
+/// A number for something a shader draws, for it to find its parameters among those of the others.
+pub fn shader_id() -> f32 {
+    thread_local! {
+        static MADE: Cell<u16> = const { Cell::new(0) };
+    }
+    MADE.with(|m| m.replace(m.get().wrapping_add(1))) as f32
+}
+
+/// Counts up once every `period`, for what says how long something has taken.
+pub fn every(period: Duration) -> Signal<u32> {
+    fn next(count: Signal<u32>, period: Duration) {
+        set_timeout(period, move || {
+            if count.is_alive() {
+                count.update(|n| *n = n.wrapping_add(1));
+                next(count, period);
+            }
+        });
+    }
+    let count = signal(0);
+    next(count, period);
+    count
+}
+
 /// Seconds since `running` last became true, going on frame by frame only while it stays so: a
 /// [`clock`] that asks for no frames the rest of the time.
 pub fn clock_while(running: impl Fn() -> bool + 'static) -> Signal<f32> {

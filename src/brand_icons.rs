@@ -1,6 +1,6 @@
 //! The marks of the AI assistants and the islands' own small glyphs, as single-color shapes that
 //! take the color of the text around them. Only Antigravity and Gemini have colors of their own.
-//! The brand shapes are in `assets/brands`.
+//! The brand shapes are in `assets/brands`; NVIDIA's is from Simple Icons (CC0).
 
 use crate::ai_activities::AiProvider;
 use anti_webui::prelude::*;
@@ -29,6 +29,7 @@ brands! {
     CODEX = "codex.svg";
     GEMINI = "gemini.svg";
     SPARK = "spark.svg";
+    NVIDIA = "nvidia.svg";
 }
 
 macro_rules! glyphs {
@@ -59,6 +60,8 @@ glyphs! {
     BOLT = "M13.6 2.4L5 13.2C4.5 13.9 5 14.8 5.8 14.8H10.6L9.4 21.4C9.2 22.4 10.4 23 11 22.2L19.6 11.2C20.1 10.5 19.6 9.6 18.8 9.6H14L15.2 3.2C15.4 2.2 14.2 1.6 13.6 2.4Z";
     LEAF = "M20.8 3.2C21 3.2 21.2 3.4 21.2 3.6C21.6 12.5 17.6 18.6 10.6 18.6C9 18.6 7.6 18.2 6.6 17.5L4.7 20.9A1 1 0 0 1 2.9 19.9C5.4 15.2 8.8 11.7 13.6 9.6C8.9 10.8 5.9 13.2 4.3 16C3.5 14.8 3.2 13.4 3.4 11.9C4.1 6.3 11.3 4.9 20.8 3.2Z";
     STOP = "M7.4 5H16.6A2.4 2.4 0 0 1 19 7.4V16.6A2.4 2.4 0 0 1 16.6 19H7.4A2.4 2.4 0 0 1 5 16.6V7.4A2.4 2.4 0 0 1 7.4 5Z";
+    REPLAY = "M12 4.4A7.6 7.6 0 1 1 4.7 9.9A1.1 1.1 0 0 1 6.8 10.5A5.4 5.4 0 1 0 12 6.6V8.4C12 9.2 11.1 9.7 10.4 9.2L6.5 6.4C6 6 6 5.2 6.5 4.8L10.4 2C11.1 1.5 12 2 12 2.8Z";
+    OPEN = "M7 4.2H10.2A1.1 1.1 0 0 1 10.2 6.4H7A.8 .8 0 0 0 6.2 7.2V17A.8 .8 0 0 0 7 17.8H16.8A.8 .8 0 0 0 17.6 17V13.8A1.1 1.1 0 0 1 19.8 13.8V17A3 3 0 0 1 16.8 20H7A3 3 0 0 1 4 17V7.2A3 3 0 0 1 7 4.2ZM14 3.4H19.5A1.1 1.1 0 0 1 20.6 4.5V10A1.1 1.1 0 0 1 18.4 10V7.2L12.3 13.3A1.1 1.1 0 0 1 10.7 11.7L16.8 5.6H14A1.1 1.1 0 0 1 14 3.4Z";
     COPY = "M9.4 2.8H17.6A2.6 2.6 0 0 1 20.2 5.4V14.6A2.6 2.6 0 0 1 17.6 17.2H9.4A2.6 2.6 0 0 1 6.8 14.6V5.4A2.6 2.6 0 0 1 9.4 2.8ZM4.8 7.2V16.2A3 3 0 0 0 7.8 19.2H15.6A2.6 2.6 0 0 1 13.4 21.2H6.4A3.6 3.6 0 0 1 2.8 17.6V9.4A2.6 2.6 0 0 1 4.8 7.2Z";
     NOTE = "M19.5 3.9V15.6A3.3 3.3 0 1 1 17.4 12.5V7.6L9.6 9.3V17.9A3.3 3.3 0 1 1 7.5 14.8V6.4C7.5 5.7 8 5.1 8.7 5L18 2.9C18.8 2.7 19.5 3.2 19.5 3.9Z";
 }

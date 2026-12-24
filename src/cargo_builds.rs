@@ -5,16 +5,20 @@
 //! project is built again.
 
 use crate::ai_activities::{self, AiProvider};
-use crate::brand_icons::{BOLT, CHECK, CLOSE, COPY, LEAF, STOP};
+use crate::brand_icons::{BOLT, CHECK, CLOSE, COPY, FOLDER, LEAF, PLAY, REPLAY, STOP};
 use crate::cargo_ship::{self, WARNED, cargo_ship};
 use crate::cargo_watch::{self, Build, Memory, Phase, Piece, Stage, Update, What};
+use crate::finished;
 use crate::live_activity_panel::{
-    UNFOLD_AFTER, action, click, end_of, end_text, line, quiet, row, rows, title,
+    Button, UNFOLD_AFTER, action, button, buttons, click, end_of, end_text, line, quiet, row, rows,
+    title,
 };
-use crate::panels::{self, LiveTarget};
+use crate::panels;
+use crate::programs::{self, Built};
+use crate::pill_stack::{self, Entry, News, Stack};
 use crate::settings::settings;
 use crate::theme::{LIVE_FAIL, TextStyle, live_fg, live_muted};
-use crate::transfers::format_bytes;
+use crate::transfers::{format_bytes, show_in_folder};
 use crate::ui::*;
 use anti_webui::prelude::*;
 use std::cell::Cell;
@@ -24,7 +28,6 @@ use std::time::Duration;
 /// The id of its activity.
 pub const ID: &str = "cargo";
 /// How long one that worked says so.
-const DONE_STAYS: Duration = Duration::from_secs(6);
 /// The crates that show with their times.
 const LISTED: usize = 10;
 
@@ -67,30 +70,23 @@ pub fn install() {
                 store().builds.set(Vec::new());
             }
         });
-        // One that failed has been seen when its island is closed again.
-        let was_open = Cell::new(false);
-        effect(move || {
-            let open = is_open();
-            if was_open.replace(open) && !open {
-                store()
-                    .builds
-                    .update(|l| l.retain(|b| !b.phase.ended() || b.phase == Phase::Done));
-            }
-        });
     });
-}
-
-fn is_open() -> bool {
-    match panels::open_live_target() {
-        Some(LiveTarget::Activity(id)) => id == ID,
-        Some(LiveTarget::Overflow(from)) => untrack(|| {
-            crate::live_activities::visible_activities()
-                .iter()
-                .skip(from)
-                .any(|a| a.id == ID)
-        }),
-        None => false,
-    }
+    finished::install(
+        ID,
+        || {
+            store().builds.with(|l| {
+                l.iter()
+                    .filter(|b| b.phase.ended())
+                    .filter_map(|b| Some((b.pid.to_string(), b.started + b.took?)))
+                    .collect()
+            })
+        },
+        |pid| {
+            store()
+                .builds
+                .update(|l| l.retain(|b| !b.phase.ended() || b.pid.to_string() != pid));
+        },
+    );
 }
 
 /// What the list is after news of builds.
@@ -149,25 +145,8 @@ fn receive(u: Update) {
     st.memory.set_if_changed(u.memory);
     st.calm
         .update(|c| c.retain(|pid| u.builds.iter().any(|b| b.pid == *pid && !b.phase.ended())));
-    for b in &u.builds {
-        if b.phase == Phase::Done && !b.brief {
-            leave_later(b.pid);
-        }
-    }
     let next = st.builds.with_untracked(|old| merged(old, &u.builds));
     st.builds.set_if_changed(next);
-}
-
-fn leave_later(pid: u32) {
-    set_timeout(DONE_STAYS, move || {
-        if untrack(is_open) {
-            // Not while someone looks at it.
-            return leave_later(pid);
-        }
-        store()
-            .builds
-            .update(|l| l.retain(|b| b.pid != pid || b.phase != Phase::Done));
-    });
 }
 
 fn dismiss(pid: u32) {
@@ -214,6 +193,7 @@ fn strained() -> bool {
 
 pub struct Pill {
     pub failed: bool,
+    pub front: String,
     pub label: String,
     pub session_key: String,
     pub peek_token: String,
@@ -221,11 +201,13 @@ pub struct Pill {
 }
 
 pub fn pill() -> Option<Pill> {
+    let front = pill_stack::chosen(ID);
     store().builds.with(|l| {
-        let first = shown(l)?;
+        let first = shown(l, front.as_deref())?;
         let failed = first.phase.failed();
         Some(Pill {
             failed,
+            front: card(first),
             label: "Rust build".into(),
             session_key: format!("{}:{}", first.root.display(), first.pid),
             peek_token: format!("cargo:{}:{failed}", first.pid),
@@ -235,16 +217,44 @@ pub fn pill() -> Option<Pill> {
     })
 }
 
-/// The one a pill is about: what failed, or else what still goes on.
-fn shown(l: &[Build]) -> Option<&Build> {
+/// The name of a build among the others behind the pill: there is one to a project.
+fn card(b: &Build) -> String {
+    b.root.display().to_string()
+}
+
+/// What is behind the pill.
+pub fn stack() -> Stack {
+    let entries = store().builds.with(|l| {
+        l.iter()
+            .map(|b| Entry {
+                id: card(b),
+                news: match b.phase {
+                    Phase::Done => Some(News::Finished),
+                    p if p.failed() => Some(News::Failed),
+                    _ => None,
+                },
+            })
+            .collect()
+    });
+    (ID.to_owned(), entries)
+}
+
+/// The one a pill is about: `front`, or else what failed, or else what still goes on.
+fn shown<'a>(l: &'a [Build], front: Option<&str>) -> Option<&'a Build> {
     l.iter()
-        .find(|b| b.phase.failed())
+        .find(|b| front.is_some_and(|f| card(b) == f))
+        .or_else(|| l.iter().find(|b| b.phase.failed()))
         .or_else(|| l.iter().find(|b| !b.phase.ended()))
         .or(l.first())
 }
 
-pub fn compact(style: TextStyle, row: Div) -> Div {
-    let build = memo(|| store().builds.with(|l| shown(l).cloned()));
+/// What the pill shows: the ship, in the light of the AI that builds, and at the end how long it
+/// took. `front` is the build, or `None` for the one in front.
+pub fn compact(vertical: bool, front: Option<String>) -> Div {
+    let build = memo(move || {
+        let front = front.clone().or_else(|| pill_stack::chosen(ID));
+        store().builds.with(|l| shown(l, front.as_deref()).cloned())
+    });
     let starter = memo(move || build.with(|b| b.as_ref().and_then(|b| b.starter.clone())));
     let took = memo(move || {
         build.with(|b| {
@@ -253,33 +263,42 @@ pub fn compact(style: TextStyle, row: Div) -> Div {
                 .and_then(|b| b.took)
         })
     });
-    row.child(dyn_view(move || {
-        let Some(slug) = starter.get() else {
-            return div();
-        };
-        let ai = AiProvider::from_slug(&slug);
-        let accent = ai.accent();
-        ai.glyph()
-            .view(14.0)
-            .dyn_style(move |s| s.text_color(accent))
-    }))
-    .child(dyn_view(move || match took.get() {
-        Some(took) => div()
-            .flex()
-            .items_center()
-            .gap(4.0_f32)
-            .child(
-                CHECK
-                    .view(13.0)
-                    .dyn_style(|s| s.text_color(rgb(cargo_ship::COMPILED))),
-            )
-            .child(static_txt(style, time_text(took.as_secs_f32()))),
-        None => cargo_ship(
-            true,
-            move || build.with(|b| b.as_ref().map(cargo_ship::load)),
-            strained,
-        ),
-    }))
+    div()
+        .size_full()
+        .relative()
+        .child(dyn_view(move || {
+            // Inside of the rim, which stays as it is on all pills.
+            let light = div().absolute().inset(1.0);
+            let Some(slug) = starter.get() else {
+                return light;
+            };
+            let ai = AiProvider::from_slug(&slug);
+            light
+                .overflow_hidden()
+                .rounded(crate::live_activities::round(vertical) - 1.0)
+                .child(crate::aura::pill_glow(std::array::from_fn(|i| {
+                    ai.shade(i as f32 / 3.0)
+                })))
+        }))
+        .child(dyn_view(move || {
+            let whole = div().absolute().inset(0.0);
+            match took.get() {
+                Some(took) => whole.child(crate::live_activities::ends(
+                    vertical,
+                    CHECK
+                        .view(14.0)
+                        .dyn_style(|s| s.text_color(rgb(cargo_ship::COMPILED))),
+                    crate::live_activities::value(vertical, move || {
+                        time_text(took.as_secs_f32()).replace(' ', "")
+                    }),
+                )),
+                None => whole.flex().items_center().justify_center().child(cargo_ship(
+                    true,
+                    move || build.with(|b| b.as_ref().map(cargo_ship::load)),
+                    strained,
+                )),
+            }
+        }))
 }
 
 // The island.
@@ -582,6 +601,55 @@ fn build_rows(root: PathBuf) -> Div {
                 .child(more),
         ))
         .child(show(move || failed.get(), move || error_row(build)))
+        .child(buttons(move || {
+            build.with(|b| {
+                b.as_ref()
+                    .filter(|b| b.phase == Phase::Done)
+                    .map(finish_buttons)
+                    .unwrap_or_default()
+            })
+        }))
+}
+
+/// What can be done with what was built.
+fn finish_buttons(b: &Build) -> Vec<Button> {
+    const MOST: usize = 2;
+    let several = b.outputs.len() > 1;
+    let mut out: Vec<Button> = b
+        .outputs
+        .iter()
+        .filter_map(|program| {
+            let name = program.file_name()?.to_string_lossy().into_owned();
+            let (program, root) = (program.clone(), b.root.clone());
+            match programs::built(&program) {
+                Built::Nothing => None,
+                // ShojiWM starts it again as soon as it is gone.
+                Built::Restart => Some(button(REPLAY, "Restart the bar".into(), quit)),
+                Built::Run => {
+                    let says = if several {
+                        format!("Run {name}")
+                    } else {
+                        "Run".into()
+                    };
+                    let file = program.clone();
+                    let run = button(PLAY, says, move || {
+                        programs::run_in_terminal(&program, &root);
+                        panels::close();
+                    });
+                    Some(run.of_file(file))
+                }
+            }
+        })
+        .take(MOST)
+        .collect();
+    let show = b.outputs.first().or(b.folder.as_ref()).cloned();
+    if let Some(path) = show {
+        out.push(button(FOLDER, "Show in folder".into(), move || {
+            show_in_folder(&path.to_string_lossy());
+            panels::close();
+        }));
+    }
+    out
 }
 
 /// What goes wrong. A click copies all of it.

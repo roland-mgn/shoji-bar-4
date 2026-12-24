@@ -8,12 +8,13 @@
 //! 5. **Strict D-Bus progress notifications** (explicit `hints["value"]` only — no text scraping)
 //!
 //! Lifecycle rules:
-//! - Micro-tasks finishing within `1000ms` (or already `>= 85%` done at `1000ms`) never appear.
-//! - Completed visible tasks hold in emerald `"Done"` state for `4s` — and remain visible while the
-//!   Live Activity island is open so the user can click **Open** or **Folder**.
+//! - What is done within a second, or nearly by then, never appears. Only downloads do once they are
+//!   there, as whoever downloads a file wants it.
+//! - What is over stays for a while (`finished`), to open the file or show it in its folder.
 
+use crate::finished;
 use crate::pacman_watch::{self, PacmanStatus};
-use crate::panels;
+use crate::pill_stack::{self, Entry, News, Stack};
 use crate::settings::settings;
 use crate::steam_watch::{self, SteamDownload};
 use crate::theme::{LIVE_ASK, LIVE_BLUE, LIVE_DONE, LIVE_FAIL, PAC_YELLOW};
@@ -27,7 +28,6 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 
 const DEBOUNCE: Duration = Duration::from_millis(1000);
-const DONE_HOLD: Duration = Duration::from_millis(4000);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum TransferSource {
@@ -92,6 +92,14 @@ pub struct TransferItem {
 }
 
 impl TransferItem {
+    /// Whether it is done, or failed.
+    pub fn is_over(&self) -> bool {
+        matches!(
+            self.status,
+            TransferStatus::Completed | TransferStatus::Failed(_)
+        )
+    }
+
     /// The color of its state.
     pub fn accent(&self) -> Color {
         match self.status {
@@ -236,26 +244,29 @@ pub fn compute_progress_ratio(
 
 #[derive(Clone, PartialEq)]
 pub struct TransfersPillSummary {
+    /// Of the one in front:
+    pub front: String,
     pub glyph: Glyph,
-    /// Shown as Pac-Man, when it is the only one.
     pub pacman: Option<PacmanTrack>,
     pub accent: Color,
     pub compact_text: String,
-    pub label: String,
-    pub session_key: String,
     pub peek_token: String,
     pub peek_text: Option<String>,
-    pub all_completed: bool,
+    /// Of all of them:
+    pub label: String,
+    pub session_key: String,
     pub active_count: usize,
     pub has_pausable: bool,
     pub has_paused: bool,
     pub has_completed: bool,
 }
 
+/// The id of the pill.
+pub const PILL: &str = "transfers";
+
 struct Store {
     items: Signal<Vec<TransferItem>>,
     debounce_owners: RefCell<HashMap<String, Owner>>,
-    prune_owners: RefCell<HashMap<String, Owner>>,
     zen_rates: RefCell<HashMap<i64, (u64, Instant, Option<u64>)>>,
     job_srv: RefCell<Option<JobServer>>,
 }
@@ -273,7 +284,6 @@ fn store() -> &'static Store {
             Box::leak(Box::new(Store {
                 items: signal(Vec::new()),
                 debounce_owners: RefCell::new(HashMap::new()),
-                prune_owners: RefCell::new(HashMap::new()),
                 zen_rates: RefCell::new(HashMap::new()),
                 job_srv: RefCell::new(None),
             })) as &'static Store
@@ -299,16 +309,19 @@ pub fn owns_notification(n: &Notification) -> bool {
 pub fn install() {
     let st = store();
 
-    // 1. Prune expired finished items as soon as the Live Activity dropdown closes.
-    create_root(move || {
-        let was_open = Cell::new(false);
-        effect(move || {
-            let open = panels::is_live_activity_any_open();
-            if was_open.replace(open) && !open {
-                prune_expired_completed(Instant::now());
-            }
-        });
-    });
+    // 1. What is over goes after its time.
+    finished::install(
+        PILL,
+        move || {
+            st.items.with(|l| {
+                l.iter()
+                    .filter(|it| it.visible && it.is_over())
+                    .filter_map(|it| Some((it.id.clone(), it.completed_at?)))
+                    .collect()
+            })
+        },
+        expire,
+    );
 
     // 2. React to per-source setting toggles (clearing disabled sources immediately).
     create_root(move || {
@@ -369,7 +382,7 @@ pub fn install() {
                     for id in gone {
                         last_seen.borrow_mut().remove(&id);
                         let item_id = format!("kio:{id}");
-                        // Only drop still-active entries; finished entries stay for DONE_HOLD.
+                        // Only drop still-active entries; finished ones have their time (`finished`).
                         let still_active = st.items.with_untracked(|l| {
                             l.iter().any(|it| {
                                 it.id == item_id
@@ -858,6 +871,14 @@ pub fn ingest_zen_download(raw_json: &str) -> Result<(), String> {
     {
         remove_item(&item.id);
     } else {
+        // One so small that it is there as soon as it is said to begin.
+        if val.get("event").and_then(serde_json::Value::as_str) == Some("created")
+            && item.status == TransferStatus::Completed
+        {
+            let mut begun = item.clone();
+            begun.status = TransferStatus::Active;
+            upsert_item(begun, now);
+        }
         upsert_item(item, now);
     }
     Ok(())
@@ -1012,7 +1033,7 @@ fn hex_val(b: u8) -> Option<u8> {
     }
 }
 
-/// Drops active Zen downloads (e.g. when Zen closes). Completed items follow `DONE_HOLD`.
+/// Drops active Zen downloads (e.g. when Zen closes). Finished ones have their time (`finished`).
 pub fn clear_zen_downloads() {
     let st = store();
     st.zen_rates.borrow_mut().clear();
@@ -1038,11 +1059,17 @@ fn upsert_item(mut incoming: TransferItem, now: Instant) {
         TransferStatus::Completed | TransferStatus::Failed(_)
     );
     let mut arm_debounce = false;
-    let mut arm_prune = false;
+    let mut over = false;
     let mut drop_now = false;
+    // Whoever downloads a file wants it, however quick it was. Copies are seen where they are made.
+    let wanted = incoming.source == TransferSource::Zen
+        && incoming.status == TransferStatus::Completed;
 
     st.items.update(|list| {
         if let Some(existing) = list.iter_mut().find(|it| it.id == id) {
+            if wanted {
+                existing.visible = true;
+            }
             if is_terminal && !existing.visible {
                 // Finished before debounce threshold: drop silently without flickering the bar.
                 drop_now = true;
@@ -1066,9 +1093,7 @@ fn upsert_item(mut incoming: TransferItem, now: Instant) {
             incoming.record_speed();
             if is_terminal {
                 incoming.completed_at = existing.completed_at.or(Some(now));
-                if !was_terminal {
-                    arm_prune = true;
-                }
+                over = !was_terminal;
             } else {
                 incoming.completed_at = None;
             }
@@ -1096,20 +1121,16 @@ fn upsert_item(mut incoming: TransferItem, now: Instant) {
     if arm_debounce {
         schedule_debounce(&id);
     }
-    if arm_prune {
-        cancel_debounce(&id);
-        schedule_prune(&id);
+    if over {
+        cancel_timers(&id);
     }
 }
 
 fn mark_completed(id: &str, subtitle_override: Option<String>, now: Instant) {
     let st = store();
-    let mut drop_now = false;
-    let mut arm_prune = false;
     st.items.update(|list| {
         if let Some(it) = list.iter_mut().find(|x| x.id == id) {
             if !it.visible {
-                drop_now = true;
                 list.retain(|x| x.id != id);
                 return;
             }
@@ -1122,16 +1143,10 @@ fn mark_completed(id: &str, subtitle_override: Option<String>, now: Instant) {
                 if let Some(sub) = subtitle_override {
                     it.subtitle = sub;
                 }
-                arm_prune = true;
             }
         }
     });
-    if drop_now {
-        cancel_timers(id);
-    } else if arm_prune {
-        cancel_debounce(id);
-        schedule_prune(id);
-    }
+    cancel_timers(id);
 }
 
 fn remove_item(id: &str) {
@@ -1140,18 +1155,8 @@ fn remove_item(id: &str) {
     st.items.update(|list| list.retain(|it| it.id != id));
 }
 
-fn cancel_debounce(id: &str) {
-    if let Some(o) = store().debounce_owners.borrow_mut().remove(id) {
-        o.dispose();
-    }
-}
-
 fn cancel_timers(id: &str) {
-    let st = store();
-    if let Some(o) = st.debounce_owners.borrow_mut().remove(id) {
-        o.dispose();
-    }
-    if let Some(o) = st.prune_owners.borrow_mut().remove(id) {
+    if let Some(o) = store().debounce_owners.borrow_mut().remove(id) {
         o.dispose();
     }
 }
@@ -1188,47 +1193,14 @@ fn schedule_debounce(id: &str) {
     }
 }
 
-fn schedule_prune(id: &str) {
-    let st = store();
-    let id_owned = id.to_owned();
-    let id_key = id_owned.clone();
-    let (_, owner) = create_root(move || {
-        set_timeout(DONE_HOLD + Duration::from_millis(50), move || {
-            store().prune_owners.borrow_mut().remove(&id_owned);
-            prune_expired_completed(Instant::now());
-        });
-    });
-    if let Some(old) = st.prune_owners.borrow_mut().insert(id_key, owner) {
-        old.dispose();
+/// Takes away one that has had its time.
+fn expire(id: &str) {
+    if let Some(nid) = id.strip_prefix("kio:").and_then(|s| s.parse::<u32>().ok())
+        && let Some(srv) = store().job_srv.borrow().as_ref()
+    {
+        srv.dismiss(nid);
     }
-}
-
-fn prune_expired_completed(now: Instant) {
-    if panels::is_live_activity_any_open() {
-        return;
-    }
-    let st = store();
-    let expired: Vec<String> = st.items.with_untracked(|list| {
-        list.iter()
-            .filter(|it| {
-                matches!(
-                    it.status,
-                    TransferStatus::Completed | TransferStatus::Failed(_)
-                ) && it
-                    .completed_at
-                    .is_some_and(|t| now.saturating_duration_since(t) >= DONE_HOLD)
-            })
-            .map(|it| it.id.clone())
-            .collect()
-    });
-    for id in expired {
-        if let Some(nid) = id.strip_prefix("kio:").and_then(|s| s.parse::<u32>().ok())
-            && let Some(srv) = st.job_srv.borrow().as_ref()
-        {
-            srv.dismiss(nid);
-        }
-        remove_item(&id);
-    }
+    remove_item(id);
 }
 
 /// Returns all currently visible transfers sorted by status (`Active`, `Paused`, `Completed/Failed`).
@@ -1248,139 +1220,100 @@ pub fn visible_items() -> Vec<TransferItem> {
     out
 }
 
-fn aggregate_percent(active: &[&TransferItem]) -> Option<u8> {
-    let mut sum_done = 0u128;
-    let mut sum_total = 0u128;
-    for it in active {
-        if let (Some(d), Some(t)) = (it.bytes_done, it.bytes_total)
-            && t > 0
-        {
-            sum_done += d.min(t) as u128;
-            sum_total += t as u128;
-        }
-    }
-    if sum_total > 0 {
-        return Some(((sum_done as f64 / sum_total as f64) * 100.0).round() as u8);
-    }
-    let pcts: Vec<u32> = active.iter().filter_map(|it| it.percent.map(u32::from)).collect();
-    if !pcts.is_empty() {
-        return Some((pcts.iter().sum::<u32>() as f64 / pcts.len() as f64).round() as u8);
-    }
-    None
+/// Builds the combined top-bar pill summary across all visible transfers.
+/// What is behind the pill, in the order it started.
+pub fn stack() -> Stack {
+    let mut items = visible_items();
+    items.sort_by(|a, b| (a.started_at, &a.id).cmp(&(b.started_at, &b.id)));
+    let entries = items
+        .into_iter()
+        .map(|it| Entry {
+            id: it.id,
+            news: match it.status {
+                TransferStatus::Completed => Some(News::Finished),
+                TransferStatus::Failed(_) => Some(News::Failed),
+                TransferStatus::Active | TransferStatus::Paused => None,
+            },
+        })
+        .collect();
+    (PILL.to_owned(), entries)
 }
 
-/// Builds the combined top-bar pill summary across all visible transfers.
 pub fn pill_summary() -> Option<TransfersPillSummary> {
+    pill_with(pill_stack::chosen(PILL).as_deref())
+}
+
+/// The pill with the transfer `front`, or with what still goes on if there is none by that name.
+pub fn pill_with(front: Option<&str>) -> Option<TransfersPillSummary> {
     let visible = visible_items();
-    if visible.is_empty() {
-        return None;
-    }
-    let active: Vec<&TransferItem> = visible
+    let shown = visible
         .iter()
-        .filter(|it| matches!(it.status, TransferStatus::Active | TransferStatus::Paused))
-        .collect();
-    let has_pausable = active.iter().any(|it| it.can_pause);
-    let has_paused = active
-        .iter()
-        .any(|it| matches!(it.status, TransferStatus::Paused));
-    let has_completed = visible.iter().any(|it| {
-        matches!(
-            it.status,
-            TransferStatus::Completed | TransferStatus::Failed(_)
-        )
-    });
+        .find(|it| Some(it.id.as_str()) == front)
+        .or(visible.first())?;
+    let ongoing = |it: &&TransferItem| {
+        matches!(it.status, TransferStatus::Active | TransferStatus::Paused)
+    };
+    let active: Vec<&TransferItem> = visible.iter().filter(ongoing).collect();
     let mut key_parts: Vec<&str> = visible.iter().map(|it| it.id.as_str()).collect();
     key_parts.sort_unstable();
-    let session_key = key_parts.join(",");
-
-    if active.is_empty() {
-        let all_failed = visible
-            .iter()
-            .all(|it| matches!(it.status, TransferStatus::Failed(_)));
-        let (glyph, accent, compact_text) = if all_failed {
-            (brand_icons::CLOSE, rgb(LIVE_FAIL), "Error".to_owned())
-        } else {
-            (brand_icons::CHECK, rgb(LIVE_DONE), "Done".to_owned())
-        };
-        let first = visible.first()?;
-        return Some(TransfersPillSummary {
-            glyph,
-            pacman: None,
-            accent,
-            compact_text: compact_text.clone(),
-            label: "Transfers".into(),
-            session_key: session_key.clone(),
-            peek_token: format!("done:{session_key}"),
-            peek_text: Some(format!("{} · {compact_text}", first.title)),
-            all_completed: true,
-            active_count: 0,
-            has_pausable: false,
-            has_paused: false,
-            has_completed: true,
-        });
-    }
-
-    if active.len() == 1 {
-        let it = active[0];
-        let compact_text = if matches!(it.status, TransferStatus::Paused) {
-            "Paused".to_owned()
-        } else if let Some(p) = it.percent {
-            format!("{p}%")
-        } else if let Some(ref lbl) = it.compact_label {
-            lbl.clone()
-        } else {
-            "…".to_owned()
-        };
-        let peek_text = match it.speed_bps.filter(|&s| s > 0 && matches!(it.status, TransferStatus::Active)) {
-            Some(spd) => format!("{} · {}", it.title, format_speed(spd)),
-            None => it.title.clone(),
-        };
-        return Some(TransfersPillSummary {
-            glyph: brand_icons::ARROW_DOWN,
-            pacman: it.pacman,
-            accent: it.accent(),
-            compact_text,
-            label: "Transfers".into(),
-            session_key: session_key.clone(),
-            peek_token: format!("one:{}:{}", it.id, it.title),
-            peek_text: Some(peek_text),
-            all_completed: false,
-            active_count: 1,
-            has_pausable,
-            has_paused,
-            has_completed,
-        });
-    }
-
-    let n = active.len();
-    let compact_text = match aggregate_percent(&active) {
-        Some(pct) => format!("{n} · {pct}%"),
-        None => format!("{n} active"),
-    };
-    let total_speed: u64 = active
-        .iter()
-        .filter(|it| matches!(it.status, TransferStatus::Active))
-        .filter_map(|it| it.speed_bps)
-        .sum();
-    let peek_text = if total_speed > 0 {
-        format!("{n} transfers · {}", format_speed(total_speed))
-    } else {
-        format!("{n} transfers")
+    let (id, title) = (&shown.id, &shown.title);
+    let (glyph, compact_text, peek_token, peek_text) = match &shown.status {
+        TransferStatus::Completed => (
+            brand_icons::CHECK,
+            "Done".to_owned(),
+            format!("done:{id}"),
+            // The pill says "Done" next to it.
+            title.to_owned(),
+        ),
+        TransferStatus::Failed(_) => (
+            brand_icons::CLOSE,
+            "Error".to_owned(),
+            format!("failed:{id}"),
+            title.to_owned(),
+        ),
+        status => {
+            let percent = shown.percent.map(|p| format!("{p}%"));
+            // "124/1032" is too long for a pill.
+            let packages = shown.pacman.and_then(|p| {
+                let all = p.total.filter(|&n| n >= 100)?;
+                Some(format!("{}%", p.processed.min(all) * 100 / all))
+            });
+            let text = percent
+                .or(packages)
+                .or_else(|| shown.compact_label.clone())
+                .unwrap_or_else(|| "…".to_owned());
+            let speed = shown
+                .speed_bps
+                .filter(|&s| s > 0 && *status == TransferStatus::Active);
+            (
+                if *status == TransferStatus::Paused {
+                    brand_icons::PAUSE
+                } else {
+                    brand_icons::ARROW_DOWN
+                },
+                text,
+                format!("one:{id}:{title}"),
+                match speed {
+                    Some(s) => format!("{title} · {}", format_speed(s)),
+                    None => title.clone(),
+                },
+            )
+        }
     };
     Some(TransfersPillSummary {
-        glyph: brand_icons::ARROW_DOWN,
-        pacman: None,
-        accent: rgb(LIVE_BLUE),
+        front: id.clone(),
+        glyph,
+        pacman: shown.pacman.filter(|_| ongoing(&shown)),
+        accent: shown.accent(),
         compact_text,
-        label: "Transfers".into(),
-        session_key: session_key.clone(),
-        peek_token: format!("multi:{session_key}"),
+        peek_token,
         peek_text: Some(peek_text),
-        all_completed: false,
-        active_count: n,
-        has_pausable,
-        has_paused,
-        has_completed,
+        label: "Transfers".into(),
+        session_key: key_parts.join(","),
+        active_count: active.len(),
+        has_pausable: active.iter().any(|it| it.can_pause),
+        has_paused: active.iter().any(|it| it.status == TransferStatus::Paused),
+        has_completed: active.len() < visible.len(),
     })
 }
 
@@ -1613,7 +1546,22 @@ fn demo_trace(speeds: &[u32], ratio: f32) -> SpeedTrace {
 /// Seeds deterministic Transfers demo rows for headless `preview --demo-activities`.
 pub(crate) fn install_preview_demo() {
     let now = Instant::now();
-    store().items.set(vec![
+    let mut items = demo_items(now);
+    // `DEMO_DONE=<file>`: the first one is that file, and there.
+    if let Ok(path) = std::env::var("DEMO_DONE") {
+        let it = &mut items[0];
+        it.title = basename(&path).to_owned();
+        it.bytes_total = std::fs::metadata(&path).ok().map(|m| m.len());
+        it.dest_path = Some(path);
+        it.status = TransferStatus::Completed;
+        it.completed_at = Some(now);
+        items.truncate(1);
+    }
+    store().items.set(items);
+}
+
+fn demo_items(now: Instant) -> Vec<TransferItem> {
+    vec![
         TransferItem {
             id: "zen:9001".into(),
             source: TransferSource::Zen,
@@ -1689,7 +1637,7 @@ pub(crate) fn install_preview_demo() {
             visible: true,
             completed_at: None,
         },
-    ]);
+    ]
 }
 
 #[cfg(test)]
@@ -1777,17 +1725,6 @@ mod tests {
     }
 
     #[test]
-    fn computes_weighted_aggregate_percent() {
-        let a = mk_item("a", Some(100), Some(100), Some(100));
-        let b = mk_item("b", Some(0), Some(0), Some(900));
-        assert_eq!(aggregate_percent(&[&a, &b]), Some(10));
-
-        let c = mk_item("c", Some(40), None, None);
-        let d = mk_item("d", Some(80), None, None);
-        assert_eq!(aggregate_percent(&[&c, &d]), Some(60));
-    }
-
-    #[test]
     fn builds_zen_transfer_with_firefox_unknown_size_and_url_fallback() {
         let dl = serde_json::json!({
             "id": 7,
@@ -1821,6 +1758,34 @@ mod tests {
             mark_completed("kio:99", None, now + Duration::from_millis(50));
             assert!(store().items.with_untracked(|l| l.is_empty()));
             assert!(visible_items().is_empty());
+        });
+        owner.dispose();
+    }
+
+    #[test]
+    fn a_quick_download_is_still_there_to_be_opened() {
+        let ((), owner) = create_root(|| {
+            store().items.set(Vec::new());
+            let say = |event: &str, id: u32, state: &str| {
+                let json = serde_json::json!({"event": event, "download": {
+                    "id": id, "filename": "/tmp/small.pdf", "state": state,
+                    "bytesReceived": 900, "totalBytes": 900,
+                }});
+                ingest_zen_download(&json.to_string()).unwrap();
+            };
+            say("created", 1, "in_progress");
+            assert!(visible_items().is_empty());
+            say("update", 1, "complete");
+            // As soon as it is heard of.
+            say("created", 2, "complete");
+            // One the browser had from before.
+            say("update", 3, "complete");
+            let there = visible_items();
+            assert_eq!(there.len(), 2);
+            assert!(there.iter().all(|it| it.is_over() && it.completed_at.is_some()));
+            expire("zen:1");
+            assert_eq!(visible_items().len(), 1);
+            store().items.set(Vec::new());
         });
         owner.dispose();
     }

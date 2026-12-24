@@ -14,10 +14,16 @@
 // params.sink      0 to 1 as a container falls overboard
 // params.splash    1 as that hits the water, back to 0
 // params.small     1 in the bar
+// params.id        which ship it is
+//
+// The boxes are read where they lie, in `aw_params`, which starts with what is drawn now. `params`
+// is a copy, and picking one of its boxes would copy them all for every pixel of the screen.
 
 const PI: f32 = 3.14159265;
 const LENGTH: f32 = 284.0;
 const WATER: f32 = 9.0;
+
+var<private> mine: u32;
 
 fn over(src: vec4<f32>, dst: vec4<f32>) -> vec4<f32> {
     return src + dst * (1.0 - src.a);
@@ -77,7 +83,7 @@ fn ship(q: vec2<f32>, px: f32) -> vec4<f32> {
     let col = floor((q.x - 38.0) / 24.0);
     if (col >= 0.0 && col < 8.0) {
         for (var row = 0; row < 3; row++) {
-            let b = params.boxes[row * 8 + i32(col)];
+            let b = aw_params[mine].boxes[row * 8 + i32(col)];
             if (b.x < 0.5) { continue; }
             let p = q - vec2<f32>(38.0 + col * 24.0 + 12.0, -5.2 - f32(row) * 11.0 - b.y);
             let half = vec2<f32>(11.0, 4.8);
@@ -157,7 +163,9 @@ fn paint(f: Frag) -> vec4<f32> {
     let p = f.px / s;
     let px = f.pixel / s;
     if (params.small > 0.5) {
-        return small_ship(p, size, px);
+        // Drawn 17 high, and shown as large as its box is.
+        let k = size.y / 17.0;
+        return small_ship(p / k, size / k, px / k);
     }
 
     let t = params.time;
@@ -180,6 +188,9 @@ fn paint(f: Frag) -> vec4<f32> {
 
     var things = vec4<f32>(0.0);
     if (q.x > -8.0 && q.x < LENGTH + 8.0) {
+        while (mine < 7u && aw_params[mine].id != params.id) {
+            mine += 1u;
+        }
         things = ship(q, px);
     }
     // It leaves into the haze.

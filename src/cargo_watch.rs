@@ -149,6 +149,10 @@ pub struct Build {
     pub memory: u64,
     /// It ended before there was anything to show.
     pub brief: bool,
+    /// The programs it made, once it is done.
+    pub outputs: Vec<PathBuf>,
+    /// Where they are.
+    pub folder: Option<PathBuf>,
 }
 
 impl Build {
@@ -307,6 +311,20 @@ struct Print {
     /// How long it took, once it is there.
     took: Option<f32>,
     output: PathBuf,
+}
+
+/// Where cargo puts the program of a unit, if it is one.
+fn program_of(print: &Print) -> Option<PathBuf> {
+    // In "<profile>/build/<package>/<hash>/fingerprint/", or in the older layout in
+    // "<profile>/.fingerprint/<package>-<hash>/".
+    let dir = print.output.parent()?;
+    let up = if dir.file_name()? == "fingerprint" { 4 } else { 2 };
+    let profile = dir.ancestors().nth(up)?;
+    let stem = &print.key.1;
+    if let Some(name) = stem.strip_prefix("example-") {
+        return Some(profile.join("examples").join(name));
+    }
+    Some(profile.join(stem.strip_prefix("bin-")?))
 }
 
 fn kind_of(stem: &str) -> Option<Kind> {
@@ -1410,7 +1428,25 @@ impl Watched {
             cores: self.cores,
             memory: self.memory,
             brief: false,
+            outputs: if ended == Some(Phase::Done) {
+                self.outputs()
+            } else {
+                Vec::new()
+            },
+            folder: self.profile_dirs.first().filter(|d| d.is_dir()).cloned(),
         }
+    }
+
+    fn outputs(&self) -> Vec<PathBuf> {
+        let mut out: Vec<PathBuf> = self
+            .seen
+            .values()
+            .filter_map(|s| program_of(&s.print))
+            .filter(|p| p.is_file())
+            .collect();
+        out.sort();
+        out.dedup();
+        out
     }
 
     /// Whether cargo is still at it: with `cargo run` it becomes the program it built.
@@ -1886,12 +1922,36 @@ pub fn demo_build(phase: Phase, done: usize) -> Build {
         memory: 3 << 30,
         pieces,
         brief: false,
+        outputs: if phase == Phase::Done {
+            vec!["/home/me/shoji-bar-4/target/release/hello".into()]
+        } else {
+            Vec::new()
+        },
+        folder: Some("/home/me/shoji-bar-4/target/release".into()),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_program_is_where_cargo_puts_it() {
+        for units in [".fingerprint/bar-1f", "build/bar/1f/fingerprint"] {
+            let of = |stem: &str| {
+                program_of(&Print {
+                    key: ("bar".into(), stem.into()),
+                    begun: SystemTime::now(),
+                    took: None,
+                    output: format!("/p/target/release/{units}/output-{stem}").into(),
+                })
+            };
+            assert_eq!(of("bin-my-bar"), Some("/p/target/release/my-bar".into()));
+            assert_eq!(of("example-e"), Some("/p/target/release/examples/e".into()));
+            assert_eq!(of("lib-bar"), None);
+            assert_eq!(of("test-bin-my-bar"), None);
+        }
+    }
 
     fn command(line: &str) -> Option<Command> {
         parse_command(&line.split(' ').map(str::to_owned).collect::<Vec<_>>())

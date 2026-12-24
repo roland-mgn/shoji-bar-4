@@ -291,7 +291,7 @@ fn install_panel<A: Adapter>(output: Output, panel: Panel, adapter: A) {
                 non_bar_input_region(w, h, placement.get())
             };
             if let Some(catcher) = &catcher {
-                catcher.set_input_region(if wanted.get() {
+                catcher.set_input_region(if wanted.get() && !panels::carrying().get() {
                     around()
                 } else {
                     InputRegion::Empty

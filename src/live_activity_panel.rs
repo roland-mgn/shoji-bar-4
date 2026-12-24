@@ -3,15 +3,16 @@
 //!
 //! An island is rows separated by space on one sheet of glass. Clicking a row opens the app it is
 //! about, so there are no buttons for that; what else can be done with it shows as bare glyphs at
-//! the end of the row while the pointer is over it.
+//! the end of the row while the pointer is over it. Only what is over has real buttons, for the
+//! file or the program it left.
 
 use crate::ai_activities::{self, AiProvider, AiStep, AiStepStatus, AiTask, AiTaskState};
 use crate::brand_icons::{
-    CAMERA, CHECK, CHIP, CLOSE, FOLDER, Glyph, MIC, PAUSE, PLAY, SCREEN, VOLUME,
+    CAMERA, CHECK, CLOSE, FOLDER, Glyph, MIC, OPEN, PAUSE, PLAY, SCREEN, VOLUME,
 };
 use crate::liquid;
 use crate::live_activities::{
-    self, nvidia_clients, parse_media_mpris_id, parse_media_stream_id, remove_ipc, resolve_icon,
+    self, parse_media_mpris_id, parse_media_stream_id, remove_ipc, resolve_icon,
     visible_activities,
 };
 use crate::live_graphs::{Speeds, pacman, speed_graph};
@@ -19,12 +20,14 @@ use crate::media_panel;
 use crate::panels::{self, Invocation, LiveTarget};
 use crate::placement::BarPlacement;
 use crate::privacy::{self, CaptureEntry, CaptureKind};
+use crate::programs;
 use crate::theme::{LIVE_BLUE, LIVE_FAIL, TextStyle, live_faint, live_fg, live_muted};
 use crate::transfers::{self, TransferItem, TransferSource, TransferStatus};
 use crate::ui::*;
 use anti_webui::prelude::*;
 use anti_webui::shell::prelude::*;
 use anti_webui_md3e::components::sized_icon;
+use std::path::PathBuf;
 use std::process::Command;
 use std::rc::Rc;
 use std::time::Duration;
@@ -127,7 +130,7 @@ fn body(id: &str, among_rows: bool) -> Div {
         "privacy" => privacy_body(),
         "transfers" => transfers_body(),
         crate::cargo_builds::ID => crate::cargo_builds::body(),
-        _ => gpu_body(),
+        _ => crate::gpu_island::body(),
     }
 }
 
@@ -232,6 +235,125 @@ pub(crate) fn end_of(
         )
 }
 
+/// `node`, which can be dragged to another program to give it a copy of `file`.
+fn carries(node: Div, file: PathBuf) -> Div {
+    let name = file
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    node.draggable(move || {
+        panels::carrying().set(true);
+        DragData::new(()).files([&file])
+    })
+    .drag_preview(move |_: &()| {
+        div()
+            .h(32.0_f32)
+            .max_w(260.0_f32)
+            .px(14.0_f32)
+            .flex()
+            .items_center()
+            .rounded(16.0_f32)
+            .overflow_hidden()
+            .bg(rgb(crate::theme::GLASS))
+            .text_color(live_fg())
+            .child(static_txt(TextStyle::COMPACT_LABEL, name.clone()))
+    })
+    .on_drag_end(|_| panels::carrying().set(false))
+}
+
+/// Something to do with what is over.
+#[derive(Clone)]
+pub(crate) struct Button {
+    glyph: Glyph,
+    says: String,
+    f: Rc<dyn Fn()>,
+    /// The file it gives when it is dragged somewhere.
+    file: Option<PathBuf>,
+}
+
+impl Button {
+    pub(crate) fn of_file(mut self, file: PathBuf) -> Self {
+        self.file = Some(file);
+        self
+    }
+}
+
+pub(crate) fn button(glyph: Glyph, says: String, f: impl Fn() + 'static) -> Button {
+    Button {
+        glyph,
+        says,
+        f: Rc::new(f),
+        file: None,
+    }
+}
+
+/// The buttons under a row, which share its width. Without any there is nothing.
+pub(crate) fn buttons(list: impl Fn() -> Vec<Button> + 'static) -> Div {
+    let list = Rc::new(list);
+    let says = memo({
+        let list = list.clone();
+        move || {
+            let l = list();
+            l.into_iter().map(|b| (b.glyph, b.says)).collect::<Vec<_>>()
+        }
+    });
+    div().w_full().child(dyn_view(move || {
+        if says.with(Vec::is_empty) {
+            return div();
+        }
+        let mut row = div()
+            .w_full()
+            .flex()
+            .flex_row()
+            .gap(8.0_f32)
+            .px(8.0_f32)
+            .pt(4.0_f32)
+            .pb(8.0_f32);
+        for (i, b) in untrack(|| list()).into_iter().enumerate() {
+            row = row.child(glass_button(b, i == 0));
+        }
+        row
+    }))
+}
+
+fn glass_button(b: Button, first: bool) -> Div {
+    let hovered = signal(false);
+    let rest = if first { 0.15f32 } else { 0.08 };
+    let light = follow(
+        move || rest + if hovered.get() { 0.08 } else { 0.0 },
+        Transition::ms(150).ease_out(),
+    );
+    let f = b.f;
+    let node = pressable(
+        div()
+            .flex_1()
+            .min_w(0.0)
+            .h(32.0_f32)
+            .px(12.0_f32)
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_center()
+            .gap(7.0_f32)
+            .rounded(16.0_f32)
+            .overflow_hidden()
+            .cursor(CursorIcon::Pointer)
+            .on_hover(move |h| hovered.set(h))
+            .on_click(move |e| {
+                e.stop_propagation();
+                f();
+            })
+            .dyn_style(move |s| s.bg(Color::WHITE.with_alpha(light.get())))
+            .child(b.glyph.view(14.0))
+            .child(static_txt(TextStyle::COMPACT_LABEL, b.says)),
+        |_| live_fg(),
+    );
+    match b.file {
+        Some(file) => carries(node, file),
+        None => node,
+    }
+}
+
 pub(crate) fn title(f: impl Fn() -> String + 'static) -> Div {
     txt(TextStyle::LABEL_LARGE, f)
         .flex_1()
@@ -263,7 +385,7 @@ pub(crate) fn line() -> Div {
 }
 
 /// Which app an island is about, once and small: the pill that said it is not in the bar now.
-fn caption(glyph: Glyph, name: String, end: impl Fn() -> String + 'static) -> Div {
+pub(crate) fn caption(glyph: Glyph, name: String, end: impl Fn() -> String + 'static) -> Div {
     line()
         .px(8.0_f32)
         .pt(4.0_f32)
@@ -447,7 +569,7 @@ fn transfer_row(id: String, items: Memo<Vec<TransferItem>>) -> Div {
         move || item.with(|i| i.as_ref().map(f).unwrap_or_default())
     };
     let hovered = signal(false);
-    let first = line().child(title(of(|i| i.title.clone()))).child(end_of(
+    let first = move || line().child(title(of(|i| i.title.clone()))).child(end_of(
         hovered,
         end_text(move || {
             item.with(|i| {
@@ -490,7 +612,7 @@ fn transfer_row(id: String, items: Memo<Vec<TransferItem>>) -> Div {
     });
     let eats = memo(move || item.with(|i| i.as_ref().is_some_and(|i| i.pacman.is_some())));
     // How it goes. Once it is done there is only its name and size.
-    let picture = show(
+    let picture = move || show(
         move || going.get(),
         move || {
             dyn_view(move || {
@@ -520,7 +642,7 @@ fn transfer_row(id: String, items: Memo<Vec<TransferItem>>) -> Div {
     )
     .exit(|s| s.opacity(0.0_f32))
     .transition(apple_fluid(180));
-    let last = line()
+    let last = move || line()
         .child(
             quiet(of(|i| match &i.status {
                 TransferStatus::Failed(why) if !why.is_empty() => why.clone(),
@@ -538,7 +660,15 @@ fn transfer_row(id: String, items: Memo<Vec<TransferItem>>) -> Div {
             .min_w(0.0),
         )
         .child(quiet(of(|i| i.time_left().unwrap_or_default())).flex_none());
-    row(
+    // Its file, once it is there.
+    let file = memo(move || {
+        item.with(|i| {
+            let i = i.as_ref()?;
+            let path = PathBuf::from(i.dest_path.as_ref()?);
+            (i.status == TransferStatus::Completed && path.exists()).then_some(path)
+        })
+    });
+    let content = move || row(
         hovered,
         click(move || {
             if let Some(i) = untrack(|| item.get()) {
@@ -549,10 +679,46 @@ fn transfer_row(id: String, items: Memo<Vec<TransferItem>>) -> Div {
             .flex()
             .flex_col()
             .gap(4.0_f32)
-            .child(first)
-            .child(picture)
-            .child(last),
-    )
+            .child(first())
+            .child(picture())
+            .child(last()),
+    );
+    div()
+        .w_full()
+        .flex()
+        .flex_col()
+        // It can be dragged to where the file should go, as soon as there is one.
+        .child(dyn_view(move || match file.get() {
+            Some(path) => carries(content(), path),
+            None => content(),
+        }))
+        .child(buttons(move || file.get().map(file_buttons).unwrap_or_default()))
+}
+
+/// What can be done with a file that has arrived.
+fn file_buttons(path: PathBuf) -> Vec<Button> {
+    let shown = path.clone();
+    let folder = path.is_dir();
+    let first = if programs::runs(&path) {
+        button(PLAY, "Run".into(), move || {
+            programs::run(&path);
+            panels::close();
+        })
+    } else {
+        let says = if folder { "Open folder" } else { "Open" };
+        button(OPEN, says.into(), move || {
+            transfers::open_file(&path.to_string_lossy());
+            panels::close();
+        })
+    };
+    let mut out = vec![first];
+    if !folder {
+        out.push(button(FOLDER, "Show in folder".into(), move || {
+            transfers::show_in_folder(&shown.to_string_lossy());
+            panels::close();
+        }));
+    }
+    out
 }
 
 // AI assistants.
@@ -1026,38 +1192,6 @@ fn ipc_body(id: String) -> Div {
                 )),
         )
     }))
-}
-
-// The graphics card.
-
-fn gpu_body() -> Div {
-    // An app is often several processes.
-    let mut names: Vec<String> = nvidia_clients().into_iter().map(|(_, name)| name).collect();
-    names.dedup();
-    let mut body = rows().child(caption(CHIP, "NVIDIA graphics on".into(), || {
-        local_time(Every::Second);
-        live_activities::gpu_awake_since()
-            .map(|s| format_elapsed(s.elapsed()))
-            .unwrap_or_default()
-    }));
-    if names.is_empty() {
-        return body.child(div().px(8.0_f32).pb(8.0_f32).child(quiet(|| {
-            "No program is using it, so it will turn off soon.".into()
-        })));
-    }
-    for name in names.into_iter().take(6) {
-        let app = name.clone();
-        body = body.child(row(
-            signal(false),
-            click(move || {
-                if focus_app(&app) {
-                    panels::close();
-                }
-            }),
-            line().child(title(move || name.clone())),
-        ));
-    }
-    body
 }
 
 #[cfg(test)]
