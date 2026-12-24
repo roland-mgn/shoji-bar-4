@@ -20,8 +20,8 @@ use crate::control_center::Page;
 use crate::liquid::{self, OVERFLOW};
 use crate::menu::{CrystalMenuStyle, crystal_item, crystal_menu_fn};
 use crate::now_playing;
-use crate::pill_stack::{self, Entry, Stack};
 use crate::panels::{LiveTarget, toggle_live_activity};
+use crate::pill_stack::{self, Entry, Stack};
 use crate::placement::{AnchorPoint, BarPlacement, PanelSide};
 use crate::privacy;
 use crate::settings::settings;
@@ -144,7 +144,7 @@ struct Registry {
     gpu_since: Signal<Option<Instant>>,
     demo_gpu: Signal<bool>,
     last_player_title: RefCell<HashMap<String, (String, Option<Instant>)>>,
-    claimed_streams: RefCell<HashMap<String, (u32, Instant)>>,
+    claimed_streams: RefCell<HashMap<String, Claim>>,
     first_seen_streams: RefCell<HashMap<u32, Instant>>,
     stream_settle_rev: Signal<u64>,
     stream_settle_owner: RefCell<Option<Owner>>,
@@ -597,7 +597,7 @@ pub fn all_activities() -> Vec<ActivitySummary> {
         });
 
         for (p, clean) in &players {
-            let hint = crate::media_panel::media_source_hint(&now_playing::page(p).0);
+            let hint = crate::media_panel::media_source_hint(&now_playing::page(p));
             let accent = hint.accent.map(ensure_contrast).unwrap_or(default_accent);
             // The same song, whether the page or the tab names it.
             let song = crate::media_panel::shown_title(clean);
@@ -731,14 +731,26 @@ fn short_media_peek_title(clean_title: &str) -> Option<String> {
     }
 }
 
+/// The sound a player was last found to have.
+#[derive(Clone, Debug)]
+struct Claim {
+    stream: u32,
+    at: Instant,
+    /// What the player was called then.
+    title: String,
+    /// Whether a sound had that name too. Then another name is another sound.
+    named: bool,
+}
+
 #[derive(Clone, Debug)]
 struct PlayerMatchInfo {
     name: String,
     identity: String,
     title: String,
-    /// The name of its tab.
+    /// The name of the page it is in.
     page: String,
     pid: Option<u32>,
+    playing: bool,
 }
 
 impl PlayerMatchInfo {
@@ -747,8 +759,9 @@ impl PlayerMatchInfo {
             name: p.name.clone(),
             identity: p.identity.clone(),
             title,
-            page: now_playing::page(p).0,
+            page: now_playing::page(p),
             pid: p.pid,
+            playing: p.status == PlaybackStatus::Playing,
         }
     }
 
@@ -895,7 +908,7 @@ fn is_self_spectrum_stream(s: &AudioStream) -> bool {
 fn select_extra_media_streams_with_grace<'a>(
     players: &[PlayerMatchInfo],
     streams: &'a [AudioStream],
-    claimed_history: &mut HashMap<String, (u32, Instant)>,
+    claimed_history: &mut HashMap<String, Claim>,
     first_seen: &mut HashMap<u32, Instant>,
     now: Instant,
 ) -> (Vec<&'a AudioStream>, Option<Duration>) {
@@ -905,11 +918,7 @@ fn select_extra_media_streams_with_grace<'a>(
         .collect();
     let live_ids: HashSet<u32> = playback.iter().map(|s| s.id).collect();
     first_seen.retain(|id, _| live_ids.contains(id));
-    claimed_history.retain(|p_name, (sid, seen_at)| {
-        players.iter().any(|p| p.name == *p_name)
-            && live_ids.contains(sid)
-            && now.saturating_duration_since(*seen_at) <= STREAM_CLAIM_GRACE
-    });
+    claimed_history.retain(|p_name, _| players.iter().any(|p| p.name == *p_name));
 
     if playback.is_empty() {
         return (Vec::new(), None);
@@ -936,13 +945,13 @@ fn select_extra_media_streams_with_grace<'a>(
             .or_else(|| {
                 // Grace hold: if this player recently owned a still-running stream, keep it claimed
                 // during transient MPRIS vs PipeWire track-change title desynchronization.
-                if let Some(&(prev_id, seen_at)) = claimed_history.get(&p.name)
-                    && now.saturating_duration_since(seen_at) <= STREAM_CLAIM_GRACE
-                    && !claimed.contains(&prev_id)
+                if let Some(c) = claimed_history.get(&p.name)
+                    && now.saturating_duration_since(c.at) <= STREAM_CLAIM_GRACE
+                    && !claimed.contains(&c.stream)
                 {
                     return playback
                         .iter()
-                        .find(|s| s.id == prev_id && player_matches_stream_app(p, s));
+                        .find(|s| s.id == c.stream && player_matches_stream_app(p, s));
                 }
                 None
             })
@@ -960,11 +969,41 @@ fn select_extra_media_streams_with_grace<'a>(
                 } else {
                     None
                 }
+            })
+            .or_else(|| {
+                // A player built into another page has a sound with a name of its own. What plays
+                // must be heard, so if there is just one sound it is that one, unless the player's
+                // own is known and only silent now.
+                let mut same_app = playback
+                    .iter()
+                    .filter(|s| !claimed.contains(&s.id) && player_matches_stream_app(p, s));
+                let only = same_app.next()?;
+                let silent = streams
+                    .iter()
+                    .any(|s| !s.input && !s.running && p.is_called(&s.media_name));
+                if same_app.next().is_some() || silent {
+                    return None;
+                }
+                match claimed_history.get(&p.name).filter(|c| c.title == p.title) {
+                    Some(c) if c.named => None,
+                    Some(c) if c.stream == only.id => Some(only),
+                    _ => p.playing.then_some(only),
+                }
             });
 
         if let Some(s) = matched {
             claimed.insert(s.id);
-            claimed_history.insert(p.name.clone(), (s.id, now));
+            let named = p.is_called(&s.media_name)
+                || claimed_history
+                    .get(&p.name)
+                    .is_some_and(|c| c.named && c.title == p.title);
+            let claim = Claim {
+                stream: s.id,
+                at: now,
+                title: p.title.clone(),
+                named,
+            };
+            claimed_history.insert(p.name.clone(), claim);
         }
     }
 
@@ -1064,7 +1103,11 @@ pub(crate) fn all_pills(output: Output, at: BarPlacement) -> Div {
     let ids = memo(move || visible.with(|v| v.iter().map(|a| a.id.clone()).collect::<Vec<_>>()));
     let room = memo(|| PEEK_MAX_WIDTH);
     let row = div().flex().gap(GAP).p(8.0_f32);
-    let row = if at.is_vertical() { row.flex_col() } else { row.flex_row() };
+    let row = if at.is_vertical() {
+        row.flex_col()
+    } else {
+        row.flex_row()
+    };
     row.child(for_each(
         move || ids.get(),
         Clone::clone,
@@ -1103,7 +1146,12 @@ pub fn bar_cluster(output: Output, at: BarPlacement, available_width: Memo<f32>)
     let overflow_count = memo(move || shares.get().1);
     let inline_ids = memo(move || {
         let take = inline_cap.get();
-        visible.with(|v| v.iter().take(take).map(|a| a.id.clone()).collect::<Vec<_>>())
+        visible.with(|v| {
+            v.iter()
+                .take(take)
+                .map(|a| a.id.clone())
+                .collect::<Vec<_>>()
+        })
     });
     let row_of = output.name.clone();
     effect(move || {
@@ -1129,12 +1177,7 @@ pub fn bar_cluster(output: Output, at: BarPlacement, available_width: Memo<f32>)
 
     // All the room there is, with the pills at its end. A box around only them would itself move
     // when one goes, and their moves, which are measured in it, would start at the wrong place.
-    let mut cluster = div()
-        .flex()
-        .items_center()
-        .justify_end()
-        .gap(GAP)
-        .flex_1();
+    let mut cluster = div().flex().items_center().justify_end().gap(GAP).flex_1();
     cluster = if vertical {
         cluster.flex_col().min_h(0.0)
     } else {
@@ -2180,9 +2223,7 @@ fn compact_body(
             breathing(mark(glyph, 16.0, accent), move || {
                 says.with(|s| *s == Says::Asks)
             }),
-            div()
-                .child(last)
-                .dyn_style(move |s| s.text_color(accent())),
+            div().child(last).dyn_style(move |s| s.text_color(accent())),
         );
     }
 
@@ -2371,7 +2412,10 @@ mod tests {
         assert_eq!(places_in(60.0), 1);
         for room in (160..900).map(|w| w as f32) {
             let taken = places_in(room) as f32 * (PILL_LENGTH + GAP) - GAP;
-            assert!(taken + PEEK_ROOM - GAP <= room + 0.01, "no room to open at {room}");
+            assert!(
+                taken + PEEK_ROOM - GAP <= room + 0.01,
+                "no room to open at {room}"
+            );
         }
     }
 
@@ -2392,7 +2436,10 @@ mod tests {
         let row = [LiveTarget::Overflow(2), a("gpu"), a("transfers")];
         assert_eq!(beside(&row, &a("gpu"), 1), Some(&a("transfers")));
         assert_eq!(beside(&row, &a("transfers"), 1), Some(&row[0]));
-        assert_eq!(beside(&row, &LiveTarget::Overflow(3), -1), Some(&a("transfers")));
+        assert_eq!(
+            beside(&row, &LiveTarget::Overflow(3), -1),
+            Some(&a("transfers"))
+        );
         assert_eq!(beside(&row[1..2], &a("gpu"), 1), None);
         assert_eq!(beside(&[], &a("gpu"), 1), None);
     }
@@ -2425,6 +2472,7 @@ mod tests {
             title: "Song A | YouTube Music".into(),
             page: "Song A | YouTube Music".into(),
             pid: Some(42),
+            playing: true,
         }];
         let streams_old = vec![make_stream(
             99,
@@ -2518,6 +2566,7 @@ mod tests {
             title: title.into(),
             page: "YouTube Music".into(),
             pid: Some(11873),
+            playing: true,
         };
         let stream = |id, name: &str| make_stream(id, "Zen", name, Some(11873), true, false, false);
         let one = [stream(78, "YouTube Music")];
@@ -2537,6 +2586,58 @@ mod tests {
         ];
         let extra = select_extra_media_streams(&[player("The new song")], &two);
         assert_eq!(extra.iter().map(|s| s.id).collect::<Vec<_>>(), [90]);
+    }
+
+    /// Zen on 24 December 2026, with a YouTube player built into the player lab.
+    #[test]
+    fn a_player_built_into_another_page_is_one_pill() {
+        let player = |title: &str, page: &str, playing| PlayerMatchInfo {
+            name: "org.mpris.MediaPlayer2.firefox.instance_1_130".into(),
+            identity: "Mozilla zen".into(),
+            title: title.into(),
+            page: page.into(),
+            pid: Some(18912),
+            playing,
+        };
+        let stream = |id, name: &str, running| {
+            make_stream(id, "Zen", name, Some(18912), running, false, false)
+        };
+        let ids = |s: Vec<&AudioStream>| s.iter().map(|s| s.id).collect::<Vec<_>>();
+        let (song, other) = ("K/DA - FIRESTARTER - YouTube", "Some Video - YouTube");
+
+        // The add-on told both names: also with a second tab it is clear which sound it is.
+        let told = [player("FIRESTARTER", song, true)];
+        let two = [stream(83, song, true), stream(90, other, true)];
+        assert_eq!(ids(select_extra_media_streams(&told, &two)), [90]);
+
+        // It told nothing: a single sound can only be that of what plays, two can be anything.
+        let untold = [player("Player lab", "Player lab", true)];
+        assert!(select_extra_media_streams(&untold, &two[..1]).is_empty());
+        assert_eq!(ids(select_extra_media_streams(&untold, &two)), [83, 90]);
+        // What is paused has no sound, so this one is of another tab.
+        let paused = [player("Player lab", "Player lab", false)];
+        assert_eq!(ids(select_extra_media_streams(&paused, &two[..1])), [83]);
+
+        let t0 = Instant::now();
+        let at = |players: &[PlayerMatchInfo], streams: &[AudioStream], known: &mut _, secs| {
+            let (now, mut seen) = (t0 + Duration::from_secs(secs), HashMap::new());
+            seen.extend(streams.iter().map(|s| (s.id, t0)));
+            ids(select_extra_media_streams_with_grace(players, streams, known, &mut seen, now).0)
+        };
+        // Zen lets the sound run on for a while after a pause. It stays the same one.
+        let mut known = HashMap::new();
+        assert!(at(&untold, &two[..1], &mut known, 10).is_empty());
+        assert!(at(&paused, &two[..1], &mut known, 20).is_empty());
+        // A player whose own sound was heard, and is gone as its tab is muted, takes no other.
+        let muted = [player("Song A - YouTube", "Song A - YouTube", true)];
+        let mut known = HashMap::new();
+        let own = [
+            stream(99, "Song A - YouTube", true),
+            stream(90, other, true),
+        ];
+        assert_eq!(at(&muted, &own, &mut known, 10), [90]);
+        assert_eq!(at(&muted, &own[1..], &mut known, 20), [90]);
+        assert_eq!(at(&muted, &own[1..], &mut known, 30), [90]);
     }
 
     fn make_stream(
@@ -2570,6 +2671,7 @@ mod tests {
             title: "(1637) SteamOS Is Free Now… - YouTube".into(),
             page: "(1637) SteamOS Is Free Now… - YouTube".into(),
             pid: Some(30732),
+            playing: true,
         }];
         let streams = vec![
             make_stream(
@@ -2604,6 +2706,7 @@ mod tests {
             title: "Same Video - YouTube".into(),
             page: "Same Video - YouTube".into(),
             pid: Some(30732),
+            playing: true,
         }];
         let streams = vec![
             make_stream(
@@ -2638,6 +2741,7 @@ mod tests {
             title: "Song Title".into(),
             page: "Song Title".into(),
             pid: Some(500),
+            playing: true,
         }];
         let streams = vec![
             make_stream(10, "Spotify", "Spotify", Some(500), true, false, false),
@@ -2677,6 +2781,7 @@ mod tests {
             title: "EYE/花たん(cover) | YouTube Music".into(),
             page: "EYE/花たん(cover) | YouTube Music".into(),
             pid: Some(30732),
+            playing: true,
         }];
         let streams = vec![
             make_stream(

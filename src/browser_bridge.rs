@@ -137,8 +137,15 @@ fn follow_media(
             }
             next["art_url"] = biggest_artwork(&meta).into();
             if event == "playing" {
-                let page = Some(text(msg, "pageTitle")).filter(|t| !t.is_empty());
-                next["page_title"] = page.unwrap_or_else(|| text(msg, "tabTitle")).into();
+                let tab = text(msg, "tabTitle");
+                let page = Some(text(msg, "pageTitle"))
+                    .filter(|t| !t.is_empty())
+                    .unwrap_or_else(|| tab.clone());
+                // A player built into another page: its sound has the name of the player, and the
+                // browser tells the system the name of the tab.
+                let inside = normalize_media_title(&tab) != normalize_media_title(&page);
+                next["tab_title"] = if inside { tab } else { String::new() }.into();
+                next["page_title"] = page.into();
                 next["url"] = text(msg, "url").into();
             }
         }
@@ -975,7 +982,7 @@ fn is_browser_source(app_hint: &str, mpris_name: Option<&str>) -> bool {
 
 /// Switches to the browser tab (via native bridge) and raises/activates the player window.
 pub fn focus_media_player(p: &Player) {
-    let (title, url) = crate::now_playing::page(p);
+    let (title, url) = crate::now_playing::tab(p);
     let url =
         url.or_else(|| crate::media_panel::art_query_for_title(&title).and_then(|q| q.page_url));
     if is_browser_source(&p.identity, Some(&p.name)) {
@@ -997,6 +1004,28 @@ pub fn focus_media_stream(s: &AudioStream) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_player_built_into_a_page_keeps_both_names() {
+        let told = |page: &str, tab: &str| {
+            let msg = serde_json::json!({
+                "metadata": { "title": "Song A" }, "url": "http://localhost:8917/",
+                "pageTitle": page, "tabTitle": tab,
+            });
+            let told = follow_media(&mut None, "playing", &msg).unwrap();
+            [&told["page_title"], &told["tab_title"]].map(|t| t.as_str().unwrap().to_owned())
+        };
+        assert_eq!(
+            told("Song A - YouTube", "Player lab"),
+            ["Song A - YouTube", "Player lab"]
+        );
+        // The same page, one of them with its counter.
+        assert_eq!(
+            told("Song A - YouTube", "(2) Song A - YouTube"),
+            ["Song A - YouTube", ""]
+        );
+        assert_eq!(told("", "Song A - YouTube"), ["Song A - YouTube", ""]);
+    }
 
     #[test]
     fn a_page_tells_what_it_plays() {

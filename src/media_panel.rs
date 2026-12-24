@@ -208,7 +208,7 @@ fn art_history_sig() -> Signal<VecDeque<(String, ArtQuery)>> {
 /// Records an MPRIS player's title -> artwork query mapping so secondary streams keep cover art.
 /// It goes by the name of the tab, which is what a stream is called.
 pub(crate) fn remember_player_art(p: &Player) {
-    let (tab, _) = crate::now_playing::page(p);
+    let tab = crate::now_playing::page(p);
     // Under the name of the site alone, every song would get the cover of the last one.
     if is_placeholder(&tab) {
         return;
@@ -584,7 +584,7 @@ fn app_name(identity: &str) -> String {
 
 /// The service that plays it, for what has no cover.
 fn service_color(p: Option<&Player>) -> Color {
-    let tab = p.map(|p| crate::now_playing::page(p).0).unwrap_or_default();
+    let tab = p.map(|p| crate::now_playing::page(p)).unwrap_or_default();
     media_source_hint(&tab)
         .accent
         .unwrap_or(rgb(crate::theme::LIVE_BLUE))
