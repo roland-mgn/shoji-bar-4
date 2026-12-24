@@ -51,11 +51,11 @@ main{flex:1;overflow-y:auto;padding:12px 20px 20px;scrollbar-width:thin}
 main>details{border-top:1px solid var(--line)}main>details[open]{padding-bottom:18px}
 footer{padding:12px 20px;border-top:1px solid var(--line)}#said{margin:0 0 8px;font-weight:500}#said:empty{display:none}#copy{width:100%}
 .head{display:flex;align-items:center;gap:12px;min-height:40px;margin-bottom:12px}.head h2{margin-right:auto;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-#presets{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-bottom:16px}
-#presets div{position:relative}#presets .set{display:block;width:100%;height:100%;padding:5px 5px 7px;text-align:left;white-space:normal}
-#presets canvas{display:block;width:100%;aspect-ratio:392/170;border-radius:5px;background:#2b3038}
-#presets b{display:block;font-weight:500;font-size:14px;margin:6px 3px 0;line-height:1.2;overflow-wrap:anywhere}
-#presets .drop{position:absolute;right:8px;top:8px;min-height:26px;padding:0 8px;font-size:13px}
+:is(#presets,#saved){display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-bottom:16px}
+:is(#presets,#saved) div{position:relative}:is(#presets,#saved) .set{display:block;width:100%;height:100%;padding:5px 5px 7px;text-align:left;white-space:normal}
+:is(#presets,#saved) canvas{display:block;width:100%;aspect-ratio:392/170;border-radius:5px;background:#2b3038}
+:is(#presets,#saved) b{display:block;font-weight:500;font-size:14px;margin:6px 3px 0;line-height:1.2;overflow-wrap:anywhere}
+:is(#presets,#saved) .drop{position:absolute;right:8px;top:8px;min-height:26px;padding:0 8px;font-size:13px}
 .row{display:grid;grid-template-columns:1fr auto auto;align-items:center;column-gap:10px;padding-block:3px}
 .row output{grid-column:3;font-variant-numeric:tabular-nums;color:var(--soft)}.row button{grid-column:2;grid-row:1;margin-block:-3px;min-height:26px;padding:0 9px;font-size:14px}.row input{grid-column:1/-1}.row.off{opacity:.45}
 input[type=range]{appearance:none;width:100%;height:28px;margin:0;background:none;cursor:pointer;touch-action:pan-y}
@@ -121,6 +121,8 @@ textarea{width:100%;margin-bottom:8px;padding:10px 12px;line-height:1.4;resize:v
       <div id="versus"><h3>A against B</h3><div class="line"><button id="over"></button><button id="blind">Compare blind</button></div></div>
     </details>
     <details id="mine"><summary>My presets</summary>
+      <p id="none">Nothing saved yet. Set up a light you like, give it a name and save it.</p>
+      <div id="saved"></div>
       <div id="save"><label for="name">Name</label><input id="name" maxlength="40" autocomplete="off" placeholder="Warm and slow"><button id="store">Save</button></div>
       <h3>From a settings text</h3>
       <textarea id="text" rows="4" aria-label="Settings text" placeholder="Paste a settings text here" spellcheck="false"></textarea>
@@ -1167,10 +1169,13 @@ function presets() {
   const list = [...PRESETS, ...doc.mine], now = view.cover + JSON.stringify(doc.mine);
   if (now !== drawn) {
     drawn = now;
-    $('#presets').innerHTML = list.map((p, i) => `<div><button class="set" data-i="${i}" title="${esc(p.about || 'Your preset')}"><canvas></canvas><b>${esc(p.name)}</b></button>${i < PRESETS.length ? '' : `<button class="drop" data-drop="${i - PRESETS.length}" aria-label="Delete ${esc(p.name)}">Delete</button>`}</div>`).join('');
-    $('#presets').querySelectorAll('canvas').forEach((c, i) => picture(c, list[i].s));
+    const card = (p, i) => `<div><button class="set" data-i="${i}" title="${esc(p.about || 'Load this preset')}"><canvas></canvas><b>${esc(p.name)}</b></button>${i < PRESETS.length ? '' : `<button class="drop" data-drop="${i - PRESETS.length}" aria-label="Delete ${esc(p.name)}">Delete</button>`}</div>`;
+    const cards = list.map(card);
+    $('#presets').innerHTML = cards.slice(0, PRESETS.length).join(''); $('#saved').innerHTML = cards.slice(PRESETS.length).join('');
+    $('#none').hidden = doc.mine.length > 0; $('#mine summary').textContent = doc.mine.length ? `My presets (${doc.mine.length})` : 'My presets';
+    document.querySelectorAll('#presets canvas, #saved canvas').forEach((c, i) => picture(c, list[i].s));
   }
-  $('#presets').querySelectorAll('.set').forEach((b, i) => b.setAttribute('aria-pressed', list[i].name === side().name && same(list[i].s, side().base)));
+  document.querySelectorAll('#presets .set, #saved .set').forEach((b, i) => b.setAttribute('aria-pressed', list[i].name === side().name && same(list[i].s, side().base)));
 }
 $('#covers').innerHTML = COVERS.slice(0, PLAIN + 1).map(c => `<button style="background-image:url(${c.url})" aria-label="${c.name} cover" title="${c.name}"></button>`).join('');
 
@@ -1197,12 +1202,13 @@ $('#next').onclick = () => {
   another(own[(at + 1) % own.length]);
   keep();
 };
-$('#presets').onclick = e => {
+$('#presets').onclick = $('#saved').onclick = e => {
   const drop = e.target.closest('[data-drop]'), b = e.target.closest('.set');
   if (drop) return change('drop', () => { const [p] = doc.mine.splice(+drop.dataset.drop, 1); say(`Deleted ${p.name}. Undo brings it back.`); });
   if (!b) return;
   const p = [...PRESETS, ...doc.mine][+b.dataset.i];
   change('preset', () => { doc.sides[doc.sel] = { name: p.name, base: copyOf(p.s), s: copyOf(p.s) }; });
+  if (+b.dataset.i >= PRESETS.length) say(`Loaded ${p.name} on ${LETTER[doc.sel]}.`);
 };
 $('#tune').addEventListener('input', e => { const key = e.target.closest('[data-key]')?.dataset.key; if (key) change(key + doc.sel, () => { side().s = put(side().s, key, +e.target.value); }); });
 $('#tune').addEventListener('change', () => { lastKey = ''; });
@@ -1223,7 +1229,7 @@ $('#store').onclick = () => {
     if (i >= 0) doc.mine[i] = p; else doc.mine.push(p);
     doc.sides[doc.sel] = { name, base: copyOf(p.s), s: copyOf(p.s) };
   });
-  $('#name').value = ''; say(`Saved ${name}. It is with the lights.`);
+  $('#name').value = ''; say(`Saved ${name}. Click it under My presets to load it.`);
 };
 $('#copy').onclick = async () => {
   const text = toText(nameOf(side()), side().s, doc.timing); $('#text').value = text;
@@ -1239,7 +1245,7 @@ $('#delay').oninput = e => change('delay' + view.out, () => { doc.timing = { ...
 $('#test').onclick = () => {
   if (view.track === test) { view.track = view.before ?? 1; view.sound = false; another(view.track); return; }
   view.before = tracks[view.track].real ? 1 : view.track; view.sound = true; view.playing = true; another(test);
-  if (side().s.follow === 'level') say('This light uses the pulse “As now”, which has no timing. Choose another pulse under Advanced.');
+  if (side().s.follow === 'level') say('This light uses the pulse “As now”, which has no timing. Choose another pulse under More settings.');
 };
 for (const id of ['#shift', '#shift2']) $(id).oninput = e => looks(() => { view.shift = +e.target.value; });
 $('#start').onclick = () => {

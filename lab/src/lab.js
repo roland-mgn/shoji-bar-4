@@ -219,10 +219,13 @@ function presets() {
   const list = [...PRESETS, ...doc.mine], now = view.cover + JSON.stringify(doc.mine);
   if (now !== drawn) {
     drawn = now;
-    $('#presets').innerHTML = list.map((p, i) => `<div><button class="set" data-i="${i}" title="${esc(p.about || 'Your preset')}"><canvas></canvas><b>${esc(p.name)}</b></button>${i < PRESETS.length ? '' : `<button class="drop" data-drop="${i - PRESETS.length}" aria-label="Delete ${esc(p.name)}">Delete</button>`}</div>`).join('');
-    $('#presets').querySelectorAll('canvas').forEach((c, i) => picture(c, list[i].s));
+    const card = (p, i) => `<div><button class="set" data-i="${i}" title="${esc(p.about || 'Load this preset')}"><canvas></canvas><b>${esc(p.name)}</b></button>${i < PRESETS.length ? '' : `<button class="drop" data-drop="${i - PRESETS.length}" aria-label="Delete ${esc(p.name)}">Delete</button>`}</div>`;
+    const cards = list.map(card);
+    $('#presets').innerHTML = cards.slice(0, PRESETS.length).join(''); $('#saved').innerHTML = cards.slice(PRESETS.length).join('');
+    $('#none').hidden = doc.mine.length > 0; $('#mine summary').textContent = doc.mine.length ? `My presets (${doc.mine.length})` : 'My presets';
+    document.querySelectorAll('#presets canvas, #saved canvas').forEach((c, i) => picture(c, list[i].s));
   }
-  $('#presets').querySelectorAll('.set').forEach((b, i) => b.setAttribute('aria-pressed', list[i].name === side().name && same(list[i].s, side().base)));
+  document.querySelectorAll('#presets .set, #saved .set').forEach((b, i) => b.setAttribute('aria-pressed', list[i].name === side().name && same(list[i].s, side().base)));
 }
 $('#covers').innerHTML = COVERS.slice(0, PLAIN + 1).map(c => `<button style="background-image:url(${c.url})" aria-label="${c.name} cover" title="${c.name}"></button>`).join('');
 
@@ -249,12 +252,13 @@ $('#next').onclick = () => {
   another(own[(at + 1) % own.length]);
   keep();
 };
-$('#presets').onclick = e => {
+$('#presets').onclick = $('#saved').onclick = e => {
   const drop = e.target.closest('[data-drop]'), b = e.target.closest('.set');
   if (drop) return change('drop', () => { const [p] = doc.mine.splice(+drop.dataset.drop, 1); say(`Deleted ${p.name}. Undo brings it back.`); });
   if (!b) return;
   const p = [...PRESETS, ...doc.mine][+b.dataset.i];
   change('preset', () => { doc.sides[doc.sel] = { name: p.name, base: copyOf(p.s), s: copyOf(p.s) }; });
+  if (+b.dataset.i >= PRESETS.length) say(`Loaded ${p.name} on ${LETTER[doc.sel]}.`);
 };
 $('#tune').addEventListener('input', e => { const key = e.target.closest('[data-key]')?.dataset.key; if (key) change(key + doc.sel, () => { side().s = put(side().s, key, +e.target.value); }); });
 $('#tune').addEventListener('change', () => { lastKey = ''; });
@@ -275,7 +279,7 @@ $('#store').onclick = () => {
     if (i >= 0) doc.mine[i] = p; else doc.mine.push(p);
     doc.sides[doc.sel] = { name, base: copyOf(p.s), s: copyOf(p.s) };
   });
-  $('#name').value = ''; say(`Saved ${name}. It is with the lights.`);
+  $('#name').value = ''; say(`Saved ${name}. Click it under My presets to load it.`);
 };
 $('#copy').onclick = async () => {
   const text = toText(nameOf(side()), side().s, doc.timing); $('#text').value = text;
@@ -291,7 +295,7 @@ $('#delay').oninput = e => change('delay' + view.out, () => { doc.timing = { ...
 $('#test').onclick = () => {
   if (view.track === test) { view.track = view.before ?? 1; view.sound = false; another(view.track); return; }
   view.before = tracks[view.track].real ? 1 : view.track; view.sound = true; view.playing = true; another(test);
-  if (side().s.follow === 'level') say('This light uses the pulse “As now”, which has no timing. Choose another pulse under Advanced.');
+  if (side().s.follow === 'level') say('This light uses the pulse “As now”, which has no timing. Choose another pulse under More settings.');
 };
 for (const id of ['#shift', '#shift2']) $(id).oninput = e => looks(() => { view.shift = +e.target.value; });
 $('#start').onclick = () => {
