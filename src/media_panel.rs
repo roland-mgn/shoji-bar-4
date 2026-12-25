@@ -609,7 +609,12 @@ pub(crate) fn light(current: Memo<Option<Player>>, among_rows: bool) -> Div {
 /// The player of an island: the cover, what plays, where it is, and the three things one does with
 /// it, over clouds of the cover's colors. A click anywhere else goes to the tab or app it plays in.
 /// Its clouds are the glass's own (`light`), but for when it is one of several things on it.
-pub(crate) fn player(current: Memo<Option<Player>>, among_rows: bool) -> Div {
+/// `muted` is None while it has no sound.
+pub(crate) fn player(
+    current: Memo<Option<Player>>,
+    muted: Memo<Option<bool>>,
+    among_rows: bool,
+) -> Div {
     let art = artwork_for(memo(move || {
         current.with(|p| p.as_ref().and_then(art_query_for))
     }));
@@ -667,7 +672,7 @@ pub(crate) fn player(current: Memo<Option<Player>>, among_rows: bool) -> Div {
                     .child(song(what)),
             )
             .child(seek_bar(current, playing))
-            .child(controls(current, playing)),
+            .child(controls(current, playing, muted)),
     )
 }
 
@@ -742,8 +747,12 @@ fn song(what: Memo<(String, String)>) -> Div {
         )
 }
 
-fn controls(current: Memo<Option<Player>>, playing: Memo<bool>) -> Div {
-    use crate::brand_icons::{NEXT, PAUSE, PLAY, PREVIOUS};
+fn controls(
+    current: Memo<Option<Player>>,
+    playing: Memo<bool>,
+    muted: Memo<Option<bool>>,
+) -> Div {
+    use crate::brand_icons::{MUTED, NEXT, PAUSE, PLAY, PREVIOUS, VOLUME};
     let can =
         move |f: fn(&Player) -> bool| memo(move || current.with(|p| p.as_ref().is_some_and(f)));
     let does = move |f: fn(&Player)| {
@@ -755,7 +764,32 @@ fn controls(current: Memo<Option<Player>>, playing: Memo<bool>) -> Div {
     };
     let back = can(|p| p.can_go_previous);
     let next = can(|p| p.can_go_next);
+    let is_muted = move || muted.get() == Some(true);
+    // At the end of the row, for the three to stay in the middle.
+    let mute = div()
+        .absolute()
+        .right(-4.0_f32)
+        .top(0.0_f32)
+        .bottom(0.0_f32)
+        .flex()
+        .items_center()
+        .dyn_style(move |s| {
+            if is_muted() {
+                s.text_color(rgb(crate::theme::LIVE_FAIL))
+            } else {
+                s
+            }
+        })
+        .child(bare_button(
+            move || if is_muted() { MUTED } else { VOLUME },
+            20.0,
+            move || muted.get().is_some(),
+            does(|p| {
+                crate::live_activities::toggle_player_mute(p);
+            }),
+        ));
     div()
+        .relative()
         .flex()
         .flex_row()
         .items_center()
@@ -779,6 +813,7 @@ fn controls(current: Memo<Option<Player>>, playing: Memo<bool>) -> Div {
             move || next.get(),
             does(|p| drop(p.next())),
         ))
+        .child(mute)
 }
 
 /// Where it is, which can be clicked or dragged, between the time so far and the length.

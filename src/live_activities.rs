@@ -52,6 +52,8 @@ const PEEK_ROOM: f32 = 80.0;
 const CARD_DROP: f32 = 1.5;
 const CARD_INSET: f32 = 4.0;
 const PEEK_DURATION: Duration = Duration::from_secs(4);
+/// How long a pill says why a click did nothing.
+const SAY_DURATION: Duration = Duration::from_millis(1800);
 const PEEK_MAX_WIDTH: f32 = 190.0;
 const STARTUP_PEEK_GRACE: Duration = Duration::from_millis(1500);
 const STREAM_CLAIM_GRACE: Duration = Duration::from_millis(1500);
@@ -59,6 +61,10 @@ const STREAM_CLAIM_GRACE: Duration = Duration::from_millis(1500);
 const TITLE_HOLD: Duration = Duration::from_millis(2500);
 const STREAM_NEW_DEBOUNCE: Duration = Duration::from_millis(750);
 const VOL_STEP: f64 = 0.02;
+/// How long a middle click on a player waits for another, which would skip instead of pausing.
+const CLICK_WAIT: Duration = Duration::from_millis(350);
+/// A right click on what plays mutes it, or opens its menu when it is held for this long.
+const MENU_HOLD: Duration = Duration::from_millis(450);
 const VOL_TARGET_HOLD: Duration = Duration::from_millis(1500);
 
 fn volume_base(pending: Option<(f64, Instant)>, reported: f64, now: Instant) -> f64 {
@@ -902,6 +908,142 @@ fn is_self_spectrum_stream(s: &AudioStream) -> bool {
         || s.media_name.to_ascii_lowercase().contains("shoji-spectrum")
 }
 
+/// The sounds of a player: what is called like it, or else the one it was found to have. A browser
+/// has other tabs with sounds of their own, so nothing else of it can be meant, but any other app
+/// plays only this.
+fn sounds_of<'a>(
+    p: &PlayerMatchInfo,
+    claim: Option<&Claim>,
+    streams: &'a [AudioStream],
+) -> Vec<&'a AudioStream> {
+    let playback: Vec<&AudioStream> = streams
+        .iter()
+        .filter(|s| !s.input && !is_self_spectrum_stream(s))
+        .collect();
+    let only = |keep: &dyn Fn(&AudioStream) -> bool| -> Vec<&'a AudioStream> {
+        playback.iter().copied().filter(|s| keep(s)).collect()
+    };
+    let of_app = |s: &AudioStream| player_matches_stream_app(p, s);
+    // One that had the player's name and has another now is another sound.
+    let claimed = claim
+        .filter(|c| !c.named && c.title == p.title)
+        .map(|c| c.stream);
+    [
+        only(&|s| of_app(s) && p.is_called(&s.media_name)),
+        only(&|s| p.is_called(&s.media_name)),
+        only(&|s| of_app(s) && Some(s.id) == claimed),
+        only(&|s| of_app(s) && s.running && !is_browser_app(&s.app_name)),
+    ]
+    .into_iter()
+    .find(|found| !found.is_empty())
+    .unwrap_or_default()
+}
+
+fn sounds(p: &Player) -> Vec<AudioStream> {
+    let info = PlayerMatchInfo::of(p, crate::media_panel::clean_media_title(&p.title));
+    let streams = audio().streams();
+    let claims = reg().claimed_streams.borrow();
+    sounds_of(&info, claims.get(&p.name), &streams)
+        .into_iter()
+        .cloned()
+        .collect()
+}
+
+/// Whether nothing can be heard of these, or None if there are none.
+fn all_muted(sounds: &[AudioStream]) -> Option<bool> {
+    (!sounds.is_empty()).then(|| sounds.iter().all(|s| s.muted))
+}
+
+/// Whether a player is muted, or None while it has no sound. Which sound is whose is found out as
+/// the pills are listed, so `listed` has to read that list.
+fn muted_of(name: &str, listed: impl Fn() + 'static) -> Memo<Option<bool>> {
+    let name = name.to_owned();
+    memo(move || {
+        listed();
+        all_muted(&sounds(&now_playing::player(&name)?))
+    })
+}
+
+/// [`muted_of`] a player for what isn't a pill.
+pub(crate) fn player_muted(name: &str) -> Memo<Option<bool>> {
+    let id = format!("media:mpris:{name}");
+    let there = memo(move || all_activities().iter().any(|a| a.id == id));
+    muted_of(name, move || {
+        there.get();
+    })
+}
+
+/// Mutes a player, or lets it be heard again. False if it has no sound to mute.
+pub(crate) fn toggle_player_mute(p: &Player) -> bool {
+    let sounds = sounds(p);
+    let Some(muted) = all_muted(&sounds) else {
+        return false;
+    };
+    for s in sounds {
+        drop(s.set_muted(!muted));
+    }
+    true
+}
+
+/// What so many middle clicks on a player one after another ask for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Wish {
+    PlayPause,
+    Next,
+    Previous,
+}
+
+impl Wish {
+    fn of(clicks: u32) -> Self {
+        match clicks {
+            0 | 1 => Self::PlayPause,
+            2 => Self::Next,
+            _ => Self::Previous,
+        }
+    }
+
+    /// Does it, or says why it can't be done.
+    fn grant(self, p: &Player) -> Result<(), &'static str> {
+        match self {
+            Self::PlayPause => drop(p.play_pause()),
+            Self::Next if p.can_go_next => drop(p.next()),
+            Self::Previous if p.can_go_previous => drop(p.previous()),
+            Self::Next => return Err("No next song"),
+            Self::Previous => return Err("No previous song"),
+        }
+        Ok(())
+    }
+}
+
+/// Counts clicks that come one after another.
+#[derive(Default)]
+struct Clicks {
+    so_far: Cell<u32>,
+    wait: Cell<Option<Timeout>>,
+}
+
+impl Clicks {
+    /// Calls `f` with what is asked for as soon as that is clear: three are the most there are.
+    fn click(self: &Rc<Self>, f: impl FnOnce(Wish) + 'static) {
+        if let Some(t) = self.wait.take() {
+            t.cancel();
+        }
+        let n = self.so_far.get() + 1;
+        if n >= 3 {
+            self.so_far.set(0);
+            f(Wish::of(n));
+            return;
+        }
+        self.so_far.set(n);
+        let this = self.clone();
+        self.wait.set(Some(set_timeout(CLICK_WAIT, move || {
+            this.wait.set(None);
+            this.so_far.set(0);
+            f(Wish::of(n));
+        })));
+    }
+}
+
 /// Deduplicates PipeWire playback streams against MPRIS players, retaining each player's previous
 /// stream claim across `1500ms` song-change metadata desyncs and requiring brand-new unmatched
 /// browser streams to persist for `750ms` so song transitions never spawn a ghost second pill.
@@ -1555,6 +1697,19 @@ fn open_from(output: &Output, target: LiveTarget, here: NodeRef) {
     }
 }
 
+/// Mutes what a pill plays, or lets it be heard again. False if there is nothing to mute.
+fn toggle_mute(id: &str) -> bool {
+    if let Some(name) = parse_media_mpris_id(id) {
+        return now_playing::player(name).is_some_and(|p| toggle_player_mute(&p));
+    }
+    let sound = parse_media_stream_id(id)
+        .and_then(|id| audio().streams().into_iter().find(|s| s.id == id));
+    if let Some(s) = &sound {
+        drop(s.set_muted(!s.muted));
+    }
+    sound.is_some()
+}
+
 /// Opens the island of what plays now, or closes it (`msg toggle media`).
 pub fn toggle_player(output: &str) -> Result<(), String> {
     let playing = all_activities()
@@ -1665,6 +1820,7 @@ fn activity_pill(
 
     if !vertical {
         let (name_peek, id_peek) = (output.name.clone(), id.clone());
+        let arm_peek = arm_peek.clone();
         effect(move || {
             let Some(s) = summary.get() else {
                 return;
@@ -1721,16 +1877,34 @@ fn activity_pill(
                                     }
                                 }),
                         );
-                        let player_name = player_name.to_owned();
+                        let play_name = player_name.to_owned();
                         primary_group.push(
                             crystal_item("Play / Pause")
                                 .icon(icons::PLAY_ARROW)
                                 .on_click(move || {
-                                    if let Some(p) = now_playing::player(&player_name) {
+                                    if let Some(p) = now_playing::player(&play_name) {
                                         drop(p.play_pause());
                                     }
                                 }),
                         );
+                        let muted = now_playing::player(player_name)
+                            .and_then(|p| all_muted(&sounds(&p)));
+                        if let Some(muted) = muted {
+                            let player_name = player_name.to_owned();
+                            primary_group.push(
+                                crystal_item(if muted { "Unmute" } else { "Mute" })
+                                    .icon(if muted {
+                                        icons::VOLUME_UP
+                                    } else {
+                                        icons::VOLUME_OFF
+                                    })
+                                    .on_click(move || {
+                                        if let Some(p) = now_playing::player(&player_name) {
+                                            toggle_player_mute(&p);
+                                        }
+                                    }),
+                            );
+                        }
                     } else if let Some(stream_id) = parse_media_stream_id(&s.id) {
                         primary_group.push(
                             crystal_item("Jump to tab")
@@ -1982,6 +2156,17 @@ fn activity_pill(
     };
 
     let id_scroll = id.clone();
+    let plays = parse_media_mpris_id(&id).is_some() || parse_media_stream_id(&id).is_some();
+    let clicks = Rc::new(Clicks::default());
+    // The menu that opens if the right button stays down, and whether it was let go before that.
+    let hold: Rc<Cell<Option<Timeout>>> = Rc::default();
+    let tapped: Rc<Cell<bool>> = Rc::default();
+    let (hold_down, tapped_down, tapped_aux) = (hold.clone(), tapped.clone(), tapped.clone());
+    let say_aux = move |why: &str| {
+        if !vertical && peeking.is_alive() {
+            arm_peek(why.to_owned(), SAY_DURATION);
+        }
+    };
     let scale = output.scale.max(1.0);
     let vol_target_scroll = vol_target.clone();
     let scroll_acc_scroll = scroll_acc.clone();
@@ -2014,26 +2199,17 @@ fn activity_pill(
             let now = Instant::now();
             if let Some(player_name) = parse_media_mpris_id(&id_scroll) {
                 if let Some(p) = now_playing::player(player_name) {
-                    let info =
-                        PlayerMatchInfo::of(&p, crate::media_panel::clean_media_title(&p.title));
-                    let matching_streams: Vec<AudioStream> = audio()
-                        .streams()
-                        .into_iter()
-                        .filter(|s| {
+                    let mut chosen = sounds(&p);
+                    if chosen.is_empty() {
+                        let info = PlayerMatchInfo::of(&p, String::new());
+                        chosen = audio().streams();
+                        chosen.retain(|s| {
                             !s.input
+                                && s.running
                                 && !is_self_spectrum_stream(s)
                                 && player_matches_stream_app(&info, s)
-                        })
-                        .collect();
-                    let title_matched: Vec<&AudioStream> = matching_streams
-                        .iter()
-                        .filter(|s| info.is_called(&s.media_name))
-                        .collect();
-                    let chosen: Vec<&AudioStream> = if !title_matched.is_empty() {
-                        title_matched
-                    } else {
-                        matching_streams.iter().filter(|s| s.running).collect()
-                    };
+                        });
+                    }
                     let next = if let Some(first) = chosen.first() {
                         let base = volume_base(vol_target_scroll.get(), first.volume.min(1.0), now);
                         let next = stepped_volume(base, steps);
@@ -2067,17 +2243,24 @@ fn activity_pill(
             open_from(&output_click, LiveTarget::Activity(id_click.clone()), here);
         })
         .on_aux_click(move |e| {
+            if e.button == Some(PointerButton::Secondary) {
+                if tapped_aux.replace(false) && !toggle_mute(&id_aux) {
+                    say_aux("No sound to mute");
+                }
+                return;
+            }
             if e.button != Some(PointerButton::Middle) {
                 return;
             }
             if let Some(player_name) = parse_media_mpris_id(&id_aux) {
-                if let Some(p) = now_playing::player(player_name) {
-                    drop(p.play_pause());
-                }
-            } else if let Some(stream_id) = parse_media_stream_id(&id_aux) {
-                if let Some(st) = audio().streams().into_iter().find(|st| st.id == stream_id) {
-                    drop(st.set_muted(!st.muted));
-                }
+                let (player_name, say) = (player_name.to_owned(), say_aux.clone());
+                clicks.click(move |wish| {
+                    if let Some(p) = now_playing::player(&player_name)
+                        && let Err(why) = wish.grant(&p)
+                    {
+                        say(why);
+                    }
+                });
             } else if id_aux == "privacy" {
                 if let Some(src) = audio().default_source() {
                     drop(src.set_muted(!src.muted));
@@ -2087,8 +2270,29 @@ fn activity_pill(
             }
         })
         .on_pointer_down(move |e| {
-            if e.button == Some(PointerButton::Secondary) {
+            if e.button != Some(PointerButton::Secondary) {
+                return;
+            }
+            if !plays {
                 menu_open.set(true);
+                return;
+            }
+            tapped_down.set(false);
+            let hold = hold_down.clone();
+            hold_down.set(Some(set_timeout(MENU_HOLD, move || {
+                hold.set(None);
+                if menu_open.is_alive() {
+                    menu_open.set(true);
+                }
+            })));
+        })
+        // Also when it is let go somewhere else, which is no click.
+        .on_pointer_up(move |e| {
+            if e.button == Some(PointerButton::Secondary)
+                && let Some(t) = hold.take()
+            {
+                t.cancel();
+                tapped.set(true);
             }
         });
 
@@ -2140,6 +2344,8 @@ fn compact_body(
     };
 
     if let Some(player_name) = parse_media_mpris_id(&id) {
+        let muted = muted_of(player_name, move || summary.with(|_| ()));
+        let muted = memo(move || muted.get() == Some(true));
         let player_name = player_name.to_owned();
         let current = memo(move || now_playing::player(&player_name));
         let playing = memo(move || {
@@ -2155,15 +2361,14 @@ fn compact_body(
         return ends(
             vertical,
             crate::media_panel::cover(art, SLOT, SLOT / 2.0),
-            equalizer(playing, move || colors.with(|c| c.accent)),
+            sound_mark(playing, muted, move || colors.with(|c| c.accent)),
         );
     }
 
     if let Some(stream_id) = parse_media_stream_id(&id) {
         let a = audio();
         let stream = memo(move || a.streams().into_iter().find(|s| s.id == stream_id));
-        let playing =
-            memo(move || stream.with(|s| s.as_ref().is_some_and(|s| s.running && !s.muted)));
+        let playing = memo(move || stream.with(|s| s.as_ref().is_some_and(|s| s.running)));
         let muted = memo(move || stream.with(|s| s.as_ref().is_some_and(|s| s.muted)));
         let art = crate::media_panel::artwork_for(memo(move || {
             stream.with(|s| {
@@ -2175,13 +2380,7 @@ fn compact_body(
         return ends(
             vertical,
             crate::media_panel::cover(art, SLOT, SLOT / 2.0),
-            equalizer(playing, move || {
-                if muted.get() {
-                    rgb(LIVE_FAIL)
-                } else {
-                    colors.with(|c| c.accent)
-                }
-            }),
+            sound_mark(playing, muted, move || colors.with(|c| c.accent)),
         );
     }
 
@@ -2324,6 +2523,40 @@ fn compact_body(
 }
 
 /// Four bars that follow the music that really plays.
+/// The equalizer of what plays, or a speaker crossed out in its place while that is muted: bars
+/// that only lie still would look like a pause.
+fn sound_mark(
+    playing: Memo<bool>,
+    muted: Memo<bool>,
+    accent: impl Fn() -> Color + Copy + 'static,
+) -> Div {
+    let heard = memo(move || playing.get() && !muted.get());
+    let off = follow(
+        move || if muted.get() { 1.0f32 } else { 0.0 },
+        Spring::from_ratio(420.0, 0.72),
+    );
+    div()
+        .relative()
+        .flex_none()
+        .child(equalizer(heard, accent).dyn_style(move |s| {
+            let k = off.get().clamp(0.0, 1.0);
+            s.opacity(1.0 - k).scale(1.0 - 0.4 * k)
+        }))
+        .child(
+            div()
+                .absolute()
+                .inset(-2.0)
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(mark(crate::brand_icons::MUTED, 17.0, || rgb(LIVE_FAIL)))
+                .dyn_style(move |s| {
+                    let k = off.get();
+                    s.opacity(k.clamp(0.0, 1.0)).scale(0.6 + 0.4 * k.max(0.0))
+                }),
+        )
+}
+
 fn equalizer(playing: Memo<bool>, accent: impl Fn() -> Color + Copy + 'static) -> Div {
     let live_bands = crate::spectrum::bands();
     let mut row = div()
@@ -2815,6 +3048,81 @@ mod tests {
             "EYE/花たん(cover) | YouTube Music",
             "SteamOS - YouTube"
         ));
+    }
+
+    #[test]
+    fn muting_a_player_leaves_the_other_tabs_alone() {
+        let zen = |title: &str| PlayerMatchInfo {
+            name: "org.mpris.MediaPlayer2.firefox.instance_1_244".into(),
+            identity: "Mozilla zen".into(),
+            title: title.into(),
+            page: title.into(),
+            pid: Some(30732),
+            playing: true,
+        };
+        let sound = |id, title: &str, running, muted| {
+            make_stream(id, "Zen", title, Some(30732), running, muted, false)
+        };
+        let claim = |stream, title: &str, named| Claim {
+            stream,
+            at: Instant::now(),
+            title: title.into(),
+            named,
+        };
+        let ids = |p: &PlayerMatchInfo, c: Option<&Claim>, s: &[AudioStream]| {
+            sounds_of(p, c, s).iter().map(|s| s.id).collect::<Vec<_>>()
+        };
+        let song = zen("Shut Down | YouTube Music");
+        let own = sound(79, "Shut Down | YouTube Music", true, true);
+        let other = sound(83, "SteamOS Is Free Now - YouTube", true, false);
+
+        // Its own is found by its name, also when it is muted or paused.
+        assert_eq!(ids(&song, None, &[own.clone(), other.clone()]), [79]);
+        let paused = sound(79, "Shut Down | YouTube Music", false, false);
+        assert_eq!(ids(&song, None, &[paused, other.clone()]), [79]);
+        // Without it, the sound of another tab is not taken for it.
+        assert!(ids(&song, None, &[other.clone()]).is_empty());
+        let had = claim(83, "Shut Down | YouTube Music", true);
+        assert!(ids(&song, Some(&had), &[other.clone()]).is_empty());
+        // A player built into a page has a sound called something else, which it was found to have.
+        let found = claim(83, "Shut Down | YouTube Music", false);
+        assert_eq!(ids(&song, Some(&found), &[other.clone()]), [83]);
+        // An app that is no browser plays only this.
+        let app = PlayerMatchInfo {
+            name: "org.mpris.MediaPlayer2.spotify".into(),
+            identity: "Spotify".into(),
+            pid: None,
+            ..zen("Marmalade")
+        };
+        let its = make_stream(90, "Spotify", "audio-src", None, true, false, false);
+        assert_eq!(ids(&app, None, &[its, other.clone()]), [90]);
+
+        assert_eq!(all_muted(&[]), None);
+        assert_eq!(all_muted(std::slice::from_ref(&own)), Some(true));
+        assert_eq!(all_muted(&[own, other]), Some(false));
+    }
+
+    #[test]
+    fn middle_clicks_pause_go_on_and_go_back() {
+        assert_eq!(Wish::of(1), Wish::PlayPause);
+        assert_eq!(Wish::of(2), Wish::Next);
+        assert_eq!(Wish::of(3), Wish::Previous);
+
+        // The third is the last there can be, so nothing waits after it.
+        let clicks = Rc::new(Clicks::default());
+        let asked = Rc::new(RefCell::new(Vec::new()));
+        for _ in 0..3 {
+            let asked = asked.clone();
+            clicks.click(move |w| asked.borrow_mut().push(w));
+        }
+        assert_eq!(*asked.borrow(), [Wish::Previous]);
+        assert_eq!(clicks.so_far.get(), 0);
+        assert!(clicks.wait.take().is_none());
+        // One more starts over, and waits.
+        clicks.click(|_| {});
+        assert_eq!(clicks.so_far.get(), 1);
+        assert_eq!(asked.borrow().len(), 1);
+        assert!(clicks.wait.take().is_some());
     }
 
     #[test]

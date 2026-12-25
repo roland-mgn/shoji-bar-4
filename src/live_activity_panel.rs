@@ -115,7 +115,8 @@ fn island(target: LiveTarget) -> Div {
 
 fn body(id: &str, among_rows: bool) -> Div {
     if let Some(name) = parse_media_mpris_id(id) {
-        return media_panel::player(player_of(name), among_rows);
+        let muted = live_activities::player_muted(name);
+        return media_panel::player(player_of(name), muted, among_rows);
     }
     if let Some(stream) = parse_media_stream_id(id) {
         return stream_body(stream);

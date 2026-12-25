@@ -911,7 +911,7 @@ pub fn sound_page() -> Div {
         ))
 }
 
-/// A program that plays: its icon, its name and what it plays, and how loud it is.
+/// A program that plays: its icon, its name and what it plays, how loud it is, and its mute.
 fn stream_row(id: u32) -> Div {
     let a = audio();
     let stream = memo(move || a.streams().into_iter().find(|s| s.id == id));
@@ -966,6 +966,32 @@ fn stream_row(id: u32) -> Div {
                 )
                 .child(styled_slider(value, slider_style()).w_full().my(-10.0)),
         )
+        .child(pressable(
+            div()
+                .size(36.0)
+                .rounded(18.0_f32)
+                .flex()
+                .items_center()
+                .justify_center()
+                .flex_none()
+                .on_click(move |_| {
+                    if let Some(s) = untrack(|| stream.get()) {
+                        drop(s.set_muted(!s.muted));
+                    }
+                })
+                .child(dyn_sym(
+                    move || {
+                        if stream.with(|s| s.as_ref().is_some_and(|s| s.muted)) {
+                            icons::VOLUME_OFF
+                        } else {
+                            icons::VOLUME_UP
+                        }
+                    },
+                    18.0,
+                    |c| c.on_surface,
+                )),
+            |c| c.on_surface,
+        ))
 }
 
 // Display.

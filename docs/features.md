@@ -8,7 +8,10 @@ Floating islands along the top, left or right. **Settings → Bar position** mov
 - **Workspaces**: a marker that stretches as it moves, its leading edge on a fast spring and its trailing edge on a slow one. The mouse wheel switches workspaces too. When workspaces come and go, their places open and close and the island follows along the bar.
 - **Active window**: on the top bar, its icon and title. A new window, or a new title, comes up from below as the last one goes up, and the island follows its width on a spring, however fast they change. A title wider than the island for the moment fades out at its edge. A few characters changing in one place (a spinner like Claude Code's, a counter, a clock) change where they are, without the title coming up again. A vertical bar shows the application icon only.
 - **Clock**: the digits roll as they change, and hovering changes Roboto Flex's weight. A vertical bar stacks hours, minutes and optional seconds, with AM/PM for 12-hour time; the date stays on the top bar.
-- **Now playing** (a dancing equalizer): a click opens the player under the top bar or beside a vertical bar, a middle click pauses or plays. The vertical island omits the title.
+- **Now playing** (a dancing equalizer): a click opens the player under the top bar or beside a vertical bar. The vertical island omits the title.
+  - **Middle click**: once pauses or plays, twice goes to the next song, three times to the previous one. A pause comes a third of a second later, as it waits for a second click.
+  - **Right click**, or two fingers on a touchpad: mutes the player or lets it be heard again. While it is muted, a crossed out speaker is in the equalizer's place, also if something else muted it. Held down, it opens the menu. Only this player's sound is muted, not the other tabs of the browser, but the system remembers the mute for the whole app, so its next sounds can begin muted.
+  - A browser tab with a sound but no player is muted the same way. A middle click does nothing there.
 - **Notification bell**: opens the [notification center](#notification-center). A dot on it means something came that the notification center hasn't shown yet.
 - **Tray**, network, Bluetooth, volume and battery. A click on network, Bluetooth, volume and battery opens the [Control Center](#control-center). Tray menus open beside a vertical bar. Tray icons are resolved from absolute files, application-provided icon directories or the desktop icon theme, with supplied pixmaps and title initials as fallbacks.
 
@@ -47,6 +50,7 @@ It opens from the network, Bluetooth, volume and battery pill (`Super+C` with Sh
 
 - **Tiles**: Internet, Bluetooth, Theme, Power mode, Microphone and Display, in pairs. They round off and change color when on.
 - **Sliders** for volume and brightness.
+  - The volume's page has a slider and a mute button for each app that plays.
 - **Power menu**: Lock, Sleep, Log out, Restart, Shut down.
   - Log out (`shoji_wm --quit`), Restart and Shut down ask first, in a dialog in the middle of the screen over a blurred veil like the launcher's.
   - The dialog's icon shape spins in, and turns into a sun while the pointer is on the action button.
