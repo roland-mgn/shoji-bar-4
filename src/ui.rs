@@ -349,9 +349,19 @@ fn ticker(running: impl Fn() -> bool + 'static, every: Option<Duration>) -> Sign
     time
 }
 
-/// The mark of the launcher: a four-sided cookie that blooms into a nine-sided one under the
-/// pointer and rounds into a circle with a cross while the launcher is open. It fills its box.
+/// The mark of the launcher, see [`cookie_glyph`].
 pub fn launcher_glyph(
+    open: Memo<bool>,
+    hovered: Signal<bool>,
+    icon_size: impl Fn() -> f32 + 'static,
+) -> Div {
+    cookie_glyph(icons::APPS, open, hovered, icon_size)
+}
+
+/// The mark of what opens something big: a four-sided cookie that blooms into a nine-sided one
+/// under the pointer and rounds into a circle with a cross while it is open. It fills its box.
+pub fn cookie_glyph(
+    symbol: &'static Symbol,
     open: Memo<bool>,
     hovered: Signal<bool>,
     icon_size: impl Fn() -> f32 + 'static,
@@ -403,7 +413,7 @@ pub fn launcher_glyph(
                     if open.get() {
                         icons::CLOSE
                     } else {
-                        icons::APPS
+                        symbol
                     },
                     size,
                 )

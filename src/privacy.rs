@@ -807,6 +807,11 @@ mod tests {
             volume: 1.0,
             muted,
             channels: 2,
+            volumes: vec![1.0; 2],
+            positions: Vec::new(),
+            card: None,
+            ports: Vec::new(),
+            port: None,
         }
     }
 
@@ -822,6 +827,8 @@ mod tests {
             app_name: app.to_owned(),
             media_name: "RecordStream".to_owned(),
             icon_name: String::new(),
+            binary: String::new(),
+            role: String::new(),
             volume: 1.0,
             muted,
             input: true,

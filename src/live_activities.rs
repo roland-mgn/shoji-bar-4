@@ -2654,6 +2654,8 @@ mod tests {
             app_name: app.into(),
             media_name: media.into(),
             icon_name: String::new(),
+            binary: String::new(),
+            role: String::new(),
             volume: 1.0,
             muted,
             input,

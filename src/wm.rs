@@ -35,12 +35,15 @@ struct State {
 }
 
 const DISPLAY_INIT_ID: u64 = 9001;
+const OVERVIEW_INIT_ID: u64 = 9002;
 
 static STATE: Mutex<State> = Mutex::new(State { latest: None, ended: 0 });
 static CHANGED: Condvar = Condvar::new();
 static DISPLAY_TX: Mutex<Option<UiSender<DisplayState>>> = Mutex::new(None);
+static OVERVIEW_TX: Mutex<Option<UiSender<Option<String>>>> = Mutex::new(None);
 
 thread_local! {
+    static OVERVIEW: Cell<Option<Signal<Option<String>>>> = const { Cell::new(None) };
     static DISPLAY: Cell<Option<Signal<DisplayState>>> = const { Cell::new(None) };
 }
 
@@ -55,6 +58,43 @@ pub fn display_state() -> Signal<DisplayState> {
     })
 }
 
+/// The output ShojiWM shows its overview on, while it does.
+pub fn overview_output() -> Signal<Option<String>> {
+    OVERVIEW.with(|slot| {
+        slot.get().unwrap_or_else(|| {
+            let (sig, _) = create_root(|| signal(None));
+            slot.set(Some(sig));
+            sig
+        })
+    })
+}
+
+/// Opens ShojiWM's overview on an output, or closes it. A config without one ignores this.
+pub fn toggle_overview(output: &str) {
+    let message =
+        serde_json::json!({ "method": "overview.toggle", "params": { "monitor": output } });
+    let _ = std::thread::Builder::new()
+        .name("shojiwm-overview".into())
+        .spawn(move || {
+            if let Ok(mut stream) = UnixStream::connect(socket()) {
+                let _ = stream.set_write_timeout(Some(Duration::from_millis(500)));
+                let _ = writeln!(stream, "{message}");
+            }
+        });
+}
+
+/// Where the overview is open, when a message from ShojiWM says so.
+fn overview_told(msg: &serde_json::Value) -> Option<Option<String>> {
+    let said = if msg.get("event").and_then(|v| v.as_str()) == Some("overview.changed") {
+        msg.get("payload")
+    } else if msg.get("id").and_then(|v| v.as_u64()) == Some(OVERVIEW_INIT_ID) {
+        msg.get("result")
+    } else {
+        None
+    };
+    said.map(|s| opt_string(s.get("monitor")))
+}
+
 /// Sends the scheme whenever it changes, for as long as the shell runs. Call once, from the root,
 /// after [`crate::theme::install`].
 pub fn share_theme() {
@@ -63,6 +103,8 @@ pub fn share_theme() {
         display_state().set(state);
     });
     *DISPLAY_TX.lock().unwrap() = Some(tx);
+    let _ = overview_output();
+    *OVERVIEW_TX.lock().unwrap() = Some(ui_channel(|on: Option<String>| overview_output().set(on)));
 
     effect(move || {
         let s = settings().get();
@@ -457,6 +499,12 @@ fn handle_incoming_line(line: &str) {
     let Ok(msg) = serde_json::from_str::<serde_json::Value>(trimmed) else {
         return;
     };
+    if let Some(on) = overview_told(&msg) {
+        if let Some(tx) = OVERVIEW_TX.lock().unwrap().as_ref().cloned() {
+            tx.send(on);
+        }
+        return;
+    }
     let payload = if msg.get("event").and_then(|v| v.as_str()) == Some("display.changed") {
         msg.get("payload")
     } else if msg.get("id").and_then(|v| v.as_u64()) == Some(DISPLAY_INIT_ID) {
@@ -479,7 +527,8 @@ fn serve(mut stream: UnixStream) {
         return;
     };
     let init_req = serde_json::json!({ "id": DISPLAY_INIT_ID, "method": "display.get" });
-    if writeln!(stream, "{init_req}").is_err() || stream.flush().is_err() {
+    let overview_req = serde_json::json!({ "id": OVERVIEW_INIT_ID, "method": "overview.get" });
+    if writeln!(stream, "{init_req}\n{overview_req}").is_err() || stream.flush().is_err() {
         return;
     }
     let mine = STATE.lock().unwrap().ended;
@@ -523,6 +572,19 @@ fn serve(mut stream: UnixStream) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hears_where_the_overview_is_open() {
+        let told = |line: &str| overview_told(&serde_json::from_str(line).unwrap());
+        let event = r#"{"event":"overview.changed","payload":{"monitor":"DP-2"}}"#;
+        assert_eq!(told(event), Some(Some("DP-2".into())));
+        let closed = r#"{"event":"overview.changed","payload":{"monitor":null}}"#;
+        assert_eq!(told(closed), Some(None));
+        assert_eq!(told(r#"{"id":9002,"result":{"monitor":null}}"#), Some(None));
+        // Another message, or a config without an overview.
+        assert_eq!(told(r#"{"event":"display.changed","payload":{}}"#), None);
+        assert_eq!(told(r#"{"id":9002,"error":"unknown method"}"#), None);
+    }
 
     #[test]
     fn parses_disabled_external_display_in_bed_mode() {

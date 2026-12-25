@@ -1,4 +1,4 @@
-//! The bar along an edge of every output: the launcher and the workspaces at the start, the window
+//! The bar along an edge of every output: the overview and the workspaces at the start, the window
 //! with the keyboard and the clock in the middle, and what is playing, the tray, the notifications'
 //! bell and the state of the system at the end. Each group floats in an island of its own, on a pane of frosted glass that is
 //! all of the bar. Vertical bars use compact icons and stack the clock.
@@ -78,7 +78,7 @@ pub fn view(output: Output, at: BarPlacement) -> Div {
     root.dyn_style(|s| s.text_color(colors().on_surface))
         .child(
             leading
-                .child(launcher_island(output.clone(), at))
+                .child(overview_island(output.clone(), at))
                 .child(workspaces_island(
                     workspaces_of(output.clone()),
                     Rc::new({
@@ -127,12 +127,14 @@ fn bar_island(at: BarPlacement) -> Div {
     }
 }
 
-/// The button that opens the launcher: an icon on a shape that turns and blooms on hover.
-fn launcher_island(output: Output, at: BarPlacement) -> Div {
+/// The button that opens ShojiWM's overview of the workspaces: an icon on a shape that turns and
+/// blooms on hover. While the overview is open ShojiWM takes all clicks, and one here closes it.
+fn overview_island(output: Output, at: BarPlacement) -> Div {
     let hovered = signal(false);
+    let shown = crate::wm::overview_output();
     let open = memo({
-        let output = output.clone();
-        move || is_open(&output, Panel::Launcher)
+        let name = output.name.clone();
+        move || shown.with(|on| on.as_deref() == Some(name.as_str()))
     });
     let side = if at.is_vertical() {
         VERTICAL_ISLAND
@@ -145,9 +147,11 @@ fn launcher_island(output: Output, at: BarPlacement) -> Div {
         .on_hover(move |h| hovered.set(h))
         .on_click(move |e| {
             e.stop_propagation();
-            toggle(&output, Panel::Launcher);
+            // An open panel would stay above the overview.
+            crate::panels::close();
+            crate::wm::toggle_overview(&output.name);
         })
-        .child(launcher_glyph(open, hovered, || 15.0).size(26.0))
+        .child(cookie_glyph(icons::OVERVIEW_KEY, open, hovered, || 15.0).size(26.0))
 }
 
 /// A workspace as the bar shows it.

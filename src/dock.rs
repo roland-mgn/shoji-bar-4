@@ -213,6 +213,8 @@ pub fn view(output: Output, region: Signal<InputRegion>) -> Div {
         .pb(MARGIN)
         .on_resized(move |w, h| layer_size.set((w, h)))
         .on_hover(move |on| inside.set(on))
+        // The edge is a few pixels: a pointer thrown against it comes in and moves no further.
+        .hover_at_rest()
         .child(
             div()
                 .flex()

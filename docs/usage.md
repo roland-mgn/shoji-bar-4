@@ -33,6 +33,8 @@ The window frames can follow the shell's colors:
 - It sends its color scheme there as `theme.set` (`src/wm.rs`): on start, on reconnecting (including after a config reload), and whenever the scheme changes.
 - A config that doesn't handle `theme.set` ignores it.
 
+The overview button uses the same socket. The config handles `overview.toggle` (`{ monitor }`) and `overview.get`, and broadcasts `overview.changed`; the last two carry `{ monitor }`, the output the overview is open on, or `null`.
+
 Screen sharing can ask in the shell's dialog (see [Features](features.md#screen-sharing)):
 
 ```ts
