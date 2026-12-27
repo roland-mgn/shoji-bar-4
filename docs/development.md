@@ -38,7 +38,7 @@ shoji-bar-4 preview islands swipe.png --demo-activities --at 0=gpu --swipe 800,2
 - **Parts**: `bar`, `dock`, `workspaces`, `title`, `control-center` (or `quick-settings`), `notification-center`, `calendar`, `launcher`, `clipboard`, `media`, `power`, `lock`, `notifications`, `pills`, `live-activity` and `islands`.
   - In `lock`, the password is `shoji`, and PAM is not used.
   - `title` is the window island with a made-up window whose title goes between a long one and a short one every `--switch` ms (80 by default), from 1.2 s for a second and a half, and then stays on the one `--end` names (`long` or `short`). With `--windows`, the two titles belong to two windows that take the keyboard in turn. With `--spinner`, the title is a terminal's with a spinner in front, as Claude Code's is, which at the end changes to another title.
-  - `pills` is every Live Activity pill in a row, however many fit in a bar. `live-activity` is the island of one, which `--target` names (`gpu`, `transfers`, `cargo`, …). `islands` is the bar with its islands, for how they move: `--at MS=TARGET` opens one, any number of times, and `--at MS=close` closes it.
+  - `pills` is every Live Activity pill in a row, however many fit in a bar. `live-activity` is the island of one, which `--target` names (`gpu`, `transfers`, `cargo`, `stopwatch`, …). `islands` is the bar with its islands, for how they move: `--at MS=TARGET` opens one, any number of times, and `--at MS=close` closes it.
 - **`--demo-activities`**: made-up activities for those three.
   - `DEMO_BUILD=done` or `failed`: how the cargo build ended.
   - `DEMO_DONE=<file>`: a download of that file which is finished.

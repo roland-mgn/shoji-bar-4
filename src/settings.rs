@@ -231,6 +231,8 @@ pub struct LiveActivitiesConfig {
     pub ai_web: bool,
     /// Builds with cargo.
     pub cargo: bool,
+    /// The stopwatch of the clock app while it runs.
+    pub stopwatch: bool,
     pub gpu: bool,
 }
 
@@ -295,6 +297,7 @@ impl Default for LiveActivitiesConfig {
             ai_codex: true,
             ai_web: true,
             cargo: true,
+            stopwatch: true,
             gpu: true,
         }
     }
@@ -429,6 +432,7 @@ impl Settings {
                 "ai_codex": self.live_activities.ai_codex,
                 "ai_web": self.live_activities.ai_web,
                 "cargo": self.live_activities.cargo,
+                "stopwatch": self.live_activities.stopwatch,
                 "gpu": self.live_activities.gpu,
             },
         })
@@ -545,6 +549,9 @@ impl Settings {
             }
             if let Some(b) = la_bool("cargo") {
                 s.live_activities.cargo = b;
+            }
+            if let Some(b) = la_bool("stopwatch") {
+                s.live_activities.stopwatch = b;
             }
             if let Some(b) = la_bool("gpu") {
                 s.live_activities.gpu = b;
