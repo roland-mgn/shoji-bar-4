@@ -1,14 +1,15 @@
 //! The Live Activities of the bar: what goes on, as one pill each beside the tray. A click turns a
 //! pill into its island (`liquid`, `live_activity_panel`).
 //!
-//! Aggregates 7 producers:
+//! Aggregates 8 producers:
 //! 1. NVIDIA RTX Awake (sysfs `runtime_status`, zero GPU wakeup) — priority 100
 //! 2. AI Assistants (`Antigravity`, `Claude Code`, `Claude Desktop`, `Codex`, Web AIs) — priority 95 urgent / 82 active
 //! 3. Privacy & Recording (`Screen`, `Camera`, `Microphone`) — priority 90
-//! 4. Now Playing (MPRIS media + cached album art + real FFT equalizer) — priority 75
-//! 5. Rust builds (`cargo`, whoever starts it) — priority 94 failed / 80 active
-//! 6. Downloads & Transfers (`Zen`, `Dolphin/KIO`, `Steam`, `pacman`, strict D-Bus) — priority 45
-//! 7. Scriptable IPC Activities (`shoji-bar-4 msg activity ...`) — default priority 30
+//! 4. The stopwatch of the clock app, while it runs — priority 78
+//! 5. Now Playing (MPRIS media + cached album art + real FFT equalizer) — priority 75
+//! 6. Rust builds (`cargo`, whoever starts it) — priority 94 failed / 80 active
+//! 7. Downloads & Transfers (`Zen`, `Dolphin/KIO`, `Steam`, `pacman`, strict D-Bus) — priority 45
+//! 8. Scriptable IPC Activities (`shoji-bar-4 msg activity ...`) — default priority 30
 //!
 //! All pills are equally long and only open wider for news, except the one of what is captured. As
 //! many as fit sit beside the tray, with the clock staying in the middle; the rest is behind "+N".
@@ -99,6 +100,7 @@ pub const PRIORITY_AI: u8 = 82;
 /// A build that failed waits for someone, as an AI with a question does.
 pub const PRIORITY_CARGO_FAILED: u8 = 94;
 pub const PRIORITY_CARGO: u8 = 80;
+pub const PRIORITY_STOPWATCH: u8 = 78;
 pub const PRIORITY_MEDIA: u8 = 75;
 pub const PRIORITY_PROGRESS: u8 = 45;
 pub const PRIORITY_IPC_DEFAULT: u8 = 30;
@@ -108,6 +110,7 @@ pub enum ActivityKind {
     Privacy,
     Ai,
     Cargo,
+    Stopwatch,
     Transfers,
     Ipc,
     Media,
@@ -509,6 +512,23 @@ pub fn all_activities() -> Vec<ActivitySummary> {
             session_key: b.session_key,
             peek_token: b.peek_token,
             peek_text: b.peek_text,
+        });
+    }
+
+    // The stopwatch of the clock app (priority 78)
+    if cfg.stopwatch
+        && let Some(p) = crate::stopwatch::pill()
+    {
+        push(ActivitySummary {
+            id: crate::stopwatch::ID.into(),
+            kind: ActivityKind::Stopwatch,
+            priority: PRIORITY_STOPWATCH,
+            order: 0,
+            accent: crate::stopwatch::accent(),
+            label: "Stopwatch".into(),
+            session_key: p.session_key,
+            peek_token: p.peek_token,
+            peek_text: Some(p.peek_text),
         });
     }
 
@@ -1223,6 +1243,7 @@ pub(crate) fn install_preview_demo() {
     ai_activities::install_preview_demo();
     crate::transfers::install_preview_demo();
     crate::cargo_builds::install_preview_demo();
+    crate::stopwatch::install_preview_demo();
     set_ipc(IpcActivity {
         id: "build".into(),
         title: "ShojiWM release".into(),
@@ -2007,7 +2028,7 @@ fn activity_pill(
                         ));
                     }
                 }
-                ActivityKind::Gpu | ActivityKind::Cargo => {}
+                ActivityKind::Gpu | ActivityKind::Cargo | ActivityKind::Stopwatch => {}
             }
 
             let mut meta_group = Vec::new();
@@ -2428,6 +2449,10 @@ fn compact_body(
 
     if id == crate::cargo_builds::ID {
         return crate::cargo_builds::compact(vertical, card);
+    }
+
+    if id == crate::stopwatch::ID {
+        return crate::stopwatch::compact(vertical);
     }
 
     if id == "privacy" {

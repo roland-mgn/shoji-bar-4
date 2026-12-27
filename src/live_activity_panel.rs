@@ -131,6 +131,7 @@ fn body(id: &str, among_rows: bool) -> Div {
         "privacy" => privacy_body(),
         "transfers" => transfers_body(),
         crate::cargo_builds::ID => crate::cargo_builds::body(),
+        crate::stopwatch::ID => crate::stopwatch::body(),
         _ => crate::gpu_island::body(),
     }
 }
@@ -1078,7 +1079,7 @@ fn capture_row(entry: CaptureEntry) -> Div {
 }
 
 /// Shows the window of an app, by what its id or title has in it.
-fn focus_app(name: &str) -> bool {
+pub(crate) fn focus_app(name: &str) -> bool {
     let name = name.to_ascii_lowercase();
     if name.is_empty() {
         return false;

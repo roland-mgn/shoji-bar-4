@@ -53,6 +53,7 @@ mod shell_layer;
 mod source_picker;
 mod spectrum;
 mod steam_watch;
+mod stopwatch;
 mod system_scrollbars;
 mod theme;
 mod transfers;
@@ -107,6 +108,7 @@ fn main() {
             privacy::install();
             transfers::install();
             cargo_builds::install();
+            stopwatch::install();
             spectrum::install();
             ai_activities::install();
             live_activities::install();

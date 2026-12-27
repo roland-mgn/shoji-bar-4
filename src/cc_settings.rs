@@ -311,6 +311,13 @@ fn live_activities_section() -> Div {
             ),
         ))
         .child(switch_row(
+            "Stopwatch",
+            Binding::new(
+                || settings().with(|s| s.live_activities.stopwatch),
+                |on| settings().update(|s| s.live_activities.stopwatch = on),
+            ),
+        ))
+        .child(switch_row(
             "NVIDIA RTX dGPU awake",
             Binding::new(
                 || settings().with(|s| s.live_activities.gpu),
